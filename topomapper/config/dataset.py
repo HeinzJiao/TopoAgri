@@ -1,0 +1,31 @@
+from yacs.config import CfgNode as CN
+# ---------------------------------------------------------------------------- #
+# Dataset options
+# ---------------------------------------------------------------------------- #
+DATASETS = CN()
+DATASETS.TRAIN = ("crowdai_train",)
+DATASETS.VAL   = ("crowdai_train_small",)
+DATASETS.TEST  = ("crowdai_test_small",)
+DATASETS.FACTORY = None
+DATASETS.ROTATE_F = False
+DATASETS.IMAGE = CN()
+DATASETS.IMAGE.HEIGHT = 512
+DATASETS.IMAGE.WIDTH  = 512
+
+DATASETS.IMAGE.PIXEL_MEAN = [109.730, 103.832, 98.681]
+DATASETS.IMAGE.PIXEL_STD  = [22.275, 22.124, 23.229]
+DATASETS.IMAGE.TO_255 = True
+DATASETS.TARGET = CN()
+DATASETS.TARGET.HEIGHT= 128
+DATASETS.TARGET.WIDTH = 128
+
+DATASETS.ORIGIN = CN()
+DATASETS.ORIGIN.HEIGHT = 300
+DATASETS.ORIGIN.WIDTH  = 300
+
+DATASETS.NUM_CLASSES = 7
+DATASETS.AUGMENTATIONS = ['hflip', 'vflip', 'rrotate']
+DATASETS.PARCEL_MASK_DIRNAME = "parcel_masks"
+DATASETS.EDGE_MASK_DIRNAME = "masks"
+DATASETS.EDGE_LATENT_DIRNAME = "edge_mask_augmented_latent_kl-4"
+DATASETS.VERTEX_HEATMAP_DIRNAME = "junction_heatmaps_sigma-3"
