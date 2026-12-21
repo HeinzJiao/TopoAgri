@@ -22,8 +22,8 @@ Both datasets and both output scales use the same [polygonizer](tools/agricultur
 
 | Training dataset | Checkpoint |
 | --- | --- |
-| [AI4SmallFarms](https://huggingface.co/HeinzJiao/TopoAgri-AI4SmallFarms) | [Download (PTH)](https://huggingface.co/HeinzJiao/TopoAgri-AI4SmallFarms/resolve/main/model_iter_0240000.pth?download=true) |
-| [iFLYTEK](https://huggingface.co/HeinzJiao/TopoAgri-iFLYTEK) | [Download (PTH)](https://huggingface.co/HeinzJiao/TopoAgri-iFLYTEK/resolve/main/model_iter_0160000.pth?download=true) |
+| AI4SmallFarms | [🤗 Hugging Face](https://huggingface.co/HeinzJiao/TopoAgri-AI4SmallFarms) |
+| iFLYTEK | [🤗 Hugging Face](https://huggingface.co/HeinzJiao/TopoAgri-iFLYTEK) |
 
 For inference, follow the [checkpoint setup](#topoagri-checkpoints) below. Additional training configurations for ablation studies are in [config-files/topo_agri](config-files/topo_agri).
 
