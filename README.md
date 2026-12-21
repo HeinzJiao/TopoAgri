@@ -106,7 +106,7 @@ python run.py ai4smallfarms prepare
 python run.py iflytek prepare
 ```
 
-The [runner](run.py) builds a planar straight-line graph from training annotations, rasterizes 2-pixel edges and parcel masks, and generates vertex heatmaps with σ = 3 pixels. It encodes the original targets and their horizontal and vertical flips with kl-f4. Each training image needs matching masks and latent tensors under the following directories.
+The [runner](run.py) generates edge masks, parcel masks and vertex heatmaps from the training annotations. It uses the kl-f4 autoencoder to encode the edge and vertex targets and their augmented versions. Each training image needs matching masks and latent tensors under the following directories.
 
 ```text
 train/
@@ -156,18 +156,9 @@ python run.py iflytek tile-test --tiles CGDZ_8_offset
 python run.py iflytek tile-post --tiles CGDZ_8_offset --workers 4
 ```
 
-The stitcher crops 128 pixels from interior patch borders for parcel masks and vertex heatmaps. Edge fusion zeros a 2-pixel strip along internal patch borders before averaging overlapping predictions. Polygonization runs once per tile and writes `outputs/<configuration-stem>/tile/pred/<place>.json` in tile pixel coordinates.
+Patch-level predictions are stitched into tile-level maps before polygonization. The resulting parcel polygons are saved to `outputs/<configuration-stem>/tile/pred/<place>.json` in tile pixel coordinates.
 
-### Shared polygonization settings
-
-| Operation | Tile |
-| --- | --- |
-| Vertex extraction | 3 × 3 NMS, score > 0.5 |
-| Gaussian smoothing | σ = 1 pixel |
-| Watershed seeds | Edge response ≤ 0.1 |
-| Global snapping | Radius 5 px|
-| Face selection | Parcel support ≥ 0.5 | Same |
-| COCO export | Floating-point rings, areas and bounding boxes |
+### Reusing Decoded Predictions
 
 To reuse decoded predictions, pass `--output /path/to/predictions` to a post-processing command. This directory must contain `parcel_mask_viz/*.png`, `ddim/edge_mask_recon/*.npy` and `ddim/vertex_heatmap_recon/*.npy`. For tiles, each of these three directories contains one subdirectory per tile. The same flag selects the output location during testing. Intermediate files are retained.
 
