@@ -19,12 +19,12 @@ Both datasets and both output scales use the same [polygonizer](tools/agricultur
 
 ## Model Zoo
 
-| Dataset | Main configuration | Iterations | Edge scale | Vertex scale |
-| --- | --- | ---: | ---: | ---: |
-| AI4SmallFarms | [VMamba-S](config-files/topo_agri/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_edgehead_multicue_kl4_b8.yaml) | 240,000 | 0.103377 | 0.084019 |
-| iFLYTEK | [VMamba-S](config-files/topo_agri/iflytek_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_edgehead_multicue_kl4_b8.yaml) | 160,000 | 0.105203 | 0.085096 |
+| Training dataset | Checkpoint |
+| --- | --- |
+| [AI4SmallFarms](https://huggingface.co/HeinzJiao/TopoAgri-AI4SmallFarms) | [Download (PTH)](https://huggingface.co/HeinzJiao/TopoAgri-AI4SmallFarms/resolve/main/model_iter_0240000.pth?download=true) |
+| [iFLYTEK](https://huggingface.co/HeinzJiao/TopoAgri-iFLYTEK) | [Download (PTH)](https://huggingface.co/HeinzJiao/TopoAgri-iFLYTEK/resolve/main/model_iter_0160000.pth?download=true) |
 
-The table lists the decoder scales used for the reference experiments. This repository contains source code only. Supply the datasets and train or provide the TopoAgri checkpoints. Additional training configurations for ablation studies are in [config-files/topo_agri](config-files/topo_agri).
+For inference, follow the [checkpoint setup](#topoagri-checkpoints) below. Additional training configurations for ablation studies are in [config-files/topo_agri](config-files/topo_agri).
 
 ## Environment Setup
 
@@ -80,7 +80,23 @@ Use RGB patches of 512 × 512 pixels. Keep image stems aligned with COCO file na
 | AutoencoderKL | [kl-f4 archive](https://ommer-lab.com/files/latent-diffusion/kl-f4.zip) | `models/first_stage_models/kl-f4/model.ckpt` |
 | VMamba-S | [VSSM-Small](https://github.com/MzeroMiko/VMamba/releases/download/%23v2cls/vssm_small_0229_ckpt_epoch_222.pth) | `pretrained/vssm_small_0229_ckpt_epoch_222.pth` |
 
-Extract the autoencoder archive before use. For inference with a trained model, put the checkpoint in the configuration's `OUTPUT_DIR` and write its absolute path on one line in `OUTPUT_DIR/last_checkpoint`. Training creates this file automatically. Update it if you move a checkpoint.
+Extract the autoencoder archive before use.
+
+### TopoAgri checkpoints
+
+With the [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/guides/cli) installed, run the command for your dataset from the TopoAgri repository root. Each command downloads the checkpoint and its companion files into the matching `OUTPUT_DIR`.
+
+```bash
+hf download HeinzJiao/TopoAgri-AI4SmallFarms \
+  --local-dir outputs/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_edgehead_multicue_kl4_b8
+
+hf download HeinzJiao/TopoAgri-iFLYTEK \
+  --local-dir outputs/iflytek_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_edgehead_multicue_kl4_b8
+```
+
+If you download only the PTH file from the Model Zoo, place it in the same directory shown above and create a one-line `last_checkpoint` file there containing the path to the PTH file relative to the repository root or its absolute path.
+
+With the test data and pretrained components in place, go directly to [inference and topological reconstruction](#inference-and-topological-reconstruction). [run.py](run.py) uses the matching [configuration](config-files/topo_agri) and the default edge and vertex scales for each released checkpoint.
 
 ## Offline Data Preprocessing
 
