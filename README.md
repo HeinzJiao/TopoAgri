@@ -198,4 +198,6 @@ TopoAgri builds on [ACPV-Net](https://github.com/HeinzJiao/ACPV-Net). We thank t
 
 ## License
 
-TopoAgri follows the [CC BY-NC-SA 4.0 license](LICENSE.md). Third-party components retain their respective licenses.
+The original TopoAgri source code and scripts are distributed under the [MIT License](LICENSE.md). Third-party code remains subject to its original licenses and copyright notices.
+
+Datasets and pretrained weights are governed by their respective terms and are outside the scope of this code license.
