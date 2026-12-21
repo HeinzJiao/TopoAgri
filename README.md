@@ -143,15 +143,14 @@ The stitcher crops 128 pixels from interior patch borders for parcel masks and v
 
 ### Shared polygonization settings
 
-| Operation | Patch | Tile |
-| --- | --- | --- |
-| Vertex extraction | 3 × 3 NMS, score > 0.5 | Same |
-| Gaussian smoothing | σ = 1 pixel | Same |
-| Watershed seeds | Edge response ≤ 0.25, area ≥ 16 px² | Edge response ≤ 0.1, area ≥ 1,000 px² for parcel support ≥ 0.5 or ≥ 16 px² otherwise |
-| Global snapping | Radius 5 px, anchor exclusion 2 px | Same |
-| Chain simplification | 0.1° tolerance, discard closed chains with fewer than three guided points | Same |
+| Operation | Tile |
+| --- | --- |
+| Vertex extraction | 3 × 3 NMS, score > 0.5 |
+| Gaussian smoothing | σ = 1 pixel |
+| Watershed seeds | Edge response ≤ 0.1 |
+| Global snapping | Radius 5 px|
 | Face selection | Parcel support ≥ 0.5 | Same |
-| COCO export | Floating-point rings, areas and bounding boxes | Same |
+| COCO export | Floating-point rings, areas and bounding boxes |
 
 To reuse decoded predictions, pass `--output /path/to/predictions` to a post-processing command. This directory must contain `parcel_mask_viz/*.png`, `ddim/edge_mask_recon/*.npy` and `ddim/vertex_heatmap_recon/*.npy`. For tiles, each of these three directories contains one subdirectory per tile. The same flag selects the output location during testing. Intermediate files are retained.
 
