@@ -1,5 +1,5 @@
 <div align="center">
-  <h1>TopoAgri: Topologically Consistent Agricultural Parcel Vectorization with Semantic-Guided Diffusion and Topology-Aware Polygonization</h1>
+  <h1>TopoAgri: Agricultural Parcel Delineation with Semantic-Guided Diffusion and Topologically Consistent Polygonization</h1>
   <p><strong>TopoAgri</strong> converts aerial imagery into agricultural parcel polygons with shared boundaries.</p>
   <p>
     <a href="https://arxiv.org/abs/2609.07520"><img src="https://img.shields.io/badge/arXiv-2609.07520-b31b1b" alt="arXiv 2609.07520"></a>
