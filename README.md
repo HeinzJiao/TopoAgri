@@ -15,7 +15,7 @@ This repository provides the implementation of [Topologically Consistent Agricul
 
 TopoAgri learns parcel and boundary semantics alongside a diffusion model that generates edge maps and vertex heatmaps in latent space. A watershed partition provides the initial shared boundary graph. The polygonizer snaps predicted vertices to this graph, simplifies each shared chain once, and extracts parcel faces. For large tiles, it first stitches the three raster predictions so that parcels can cross patch boundaries.
 
-Both datasets and both output scales use **global vertex snapping, no dense-chain fallback, and floating-point coordinates**. The same [polygonizer](tools/agricultural_parcel_extraction/v2_vertex_guided_polygonize/edge_prob_watershed_chain_pslg_polygonize.py) handles all four cases.
+Both datasets and both output scales use the same [polygonizer](tools/agricultural_parcel_extraction/v2_vertex_guided_polygonize/edge_prob_watershed_chain_pslg_polygonize.py).
 
 ## Model Zoo
 
