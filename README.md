@@ -3,15 +3,14 @@
   <p><strong>TopoAgri</strong> converts aerial imagery into agricultural parcel polygons with shared boundaries.</p>
   <p>
     <a href="https://arxiv.org/abs/2609.07520"><img src="https://img.shields.io/badge/arXiv-2609.07520-b31b1b" alt="arXiv 2609.07520"></a>
-    <a href="#datasets-and-checkpoints"><img src="https://img.shields.io/badge/Datasets-AI4SmallFarms%20%7C%20iFLYTEK-287455" alt="Datasets"></a>
-    <a href="#training"><img src="https://img.shields.io/badge/Training-VMamba--S-326da8" alt="Training"></a>
-    <a href="#inference-and-topological-reconstruction"><img src="https://img.shields.io/badge/Polygonization-Chain%20Global-b76121" alt="Polygonization"></a>
+    <a href="https://huggingface.co/HeinzJiao/TopoAgri-AI4SmallFarms"><img src="https://img.shields.io/badge/Hugging%20Face-AI4SmallFarms-ffcc4d?logo=huggingface" alt="Hugging Face AI4SmallFarms weights"></a>
+    <a href="https://huggingface.co/HeinzJiao/TopoAgri-iFLYTEK"><img src="https://img.shields.io/badge/Hugging%20Face-iFLYTEK-ffcc4d?logo=huggingface" alt="Hugging Face iFLYTEK weights"></a>
   </p>
 </div>
 
 ## Overview
 
-This repository provides the implementation of [Topologically Consistent Agricultural Parcel Vectorization with Semantic-Guided Diffusion and Topology-Aware Polygonization](https://arxiv.org/abs/2609.07520) by Weiqin Jiao, Xiaolong Zuo and Claudio Persello.
+This repository provides the implementation of [TopoAgri: Agricultural Parcel Delineation with Semantic-Guided Diffusion and Topologically Consistent Polygonization](https://arxiv.org/abs/2609.07520) by Weiqin Jiao, Xiaolong Zuo and Claudio Persello.
 
 TopoAgri learns parcel and boundary semantics alongside a diffusion model that generates edge maps and vertex heatmaps in latent space. A watershed partition provides the initial shared boundary graph. The polygonizer snaps predicted vertices to this graph, simplifies each shared chain once, and extracts parcel faces. For large tiles, it first stitches the three raster predictions so that parcels can cross patch boundaries.
 
@@ -189,7 +188,7 @@ If you use TopoAgri in your research, please cite our [paper](https://arxiv.org/
 
 ```bibtex
 @misc{jiao2026topoagri,
-  title={Topologically Consistent Agricultural Parcel Vectorization with Semantic-Guided Diffusion and Topology-Aware Polygonization},
+  title={TopoAgri: Agricultural Parcel Delineation with Semantic-Guided Diffusion and Topologically Consistent Polygonization},
   author={Jiao, Weiqin and Zuo, Xiaolong and Persello, Claudio},
   year={2026},
   eprint={2609.07520},
