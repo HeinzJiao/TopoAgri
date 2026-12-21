@@ -195,9 +195,3 @@ If you use TopoAgri in your research, please cite our [paper](https://arxiv.org/
 ## Acknowledgements
 
 TopoAgri builds on [ACPV-Net](https://github.com/HeinzJiao/ACPV-Net). We thank the authors of [HiSup](https://github.com/SarahwXU/HiSup), [LDPoly](https://github.com/HeinzJiao/LDPoly), [VMamba](https://github.com/MzeroMiko/VMamba), [Latent Diffusion](https://github.com/CompVis/latent-diffusion) and [MMCV](https://github.com/open-mmlab/mmcv), and the teams behind AI4SmallFarms and iFLYTEK.
-
-## License
-
-The original TopoAgri source code and scripts are distributed under the [Apache License 2.0](LICENSE.md). Third-party code remains subject to its original licenses and copyright notices.
-
-Datasets and pretrained weights are governed by their respective terms and are outside the scope of this code license.
