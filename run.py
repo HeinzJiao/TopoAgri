@@ -13,8 +13,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent
-TOOLS = Path("tools/agricultural_parcel_extraction")
-POLY = TOOLS / "v2_vertex_guided_polygonize"
+POST = Path("tools/postprocessing")
+POLY = POST / "polygonization"
 VAE = "config-files/autoencoder_kl_f4.yaml"
 DATA = {
     "ai4smallfarms": ("AI4SmallFarms", 0.103377, 0.084019),
@@ -85,16 +85,17 @@ def postprocess(out, tile, gt, workers):
             (heat, ".npy", "validcrop", "--margin", 128),
             (edges, ".npy", "overlapavg", "--mask_patch_boundary_px", 2),
         ]:
-            run(TOOLS / f"stitch_patch_predictions_to_tile_{method}.py",
+            run(POST / "stitching" / f"stitch_patch_predictions_to_tile_{method}.py",
                 "--input-dir", folder, "--output-path", work / folder.name,
                 "--tile_names", tile, "--suffix", suffix, option, value)
         masks, edges, heat = [work / p.name for p in (masks, edges, heat)]
     vertices = work / "vertices"
-    run("tools/extract_vertices_from_heatmap.py", "--input_dir", heat,
+    run(POST / "extract_vertices_from_heatmap.py", "--input_dir", heat,
         "--save_dir", vertices, "--kernel_size", 3, "--threshold", 0.5)
     common = ["--vertex_json_folder", vertices, "--parcel_mask_folder", masks,
               "--coco_gt_json", gt, "--workers", workers, "--dist_thresh", 5,
-              "--corner_eps", 2, "--angle_thresh_deg", 0.1]
+              "--corner_eps", 2, "--angle_thresh_deg", 0.1, "--snap_mode", "global",
+              "--disable_dense_ring_fallback", "--export_float"]
     if tile:
         run(POLY / "edge_prob_watershed_chain_pslg_polygonize.py",
             "--input_dir", edges, "--debug_file", tile + ".npy", "--gaussian_sigma", 1,
@@ -125,7 +126,7 @@ def main():
     if args.tiles and not args.stage.startswith("tile-"):
         parser.error("--tiles requires a tile stage")
     os.chdir(ROOT)
-    os.environ["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(ROOT / "tools"),
+    os.environ["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(ROOT / "tools"), str(ROOT / POST),
                                                os.environ.get("PYTHONPATH", "")])
     name, edge, vertex = DATA[args.dataset]
     data = Path("..") / name

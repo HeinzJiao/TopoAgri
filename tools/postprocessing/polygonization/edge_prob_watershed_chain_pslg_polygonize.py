@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Simplify globally snapped shared chains and export floating-point parcel polygons.
+"""
+Run watershed partitioning and chain-simplified PSLG polygonization.
 
+Simplify PSLG chains before extracting faces. By default, snap vertices to the
+whole graph and suppress matches near structural anchors. Use --disable_dense_ring_fallback to discard closed chains with fewer than three guides.
+
+Inputs:
 - edge probability maps or reconstructed edge masks
 - predicted vertex JSON files
 - predicted parcel masks
@@ -12,11 +17,11 @@ Outputs:
 - optional watershed and polygonization visualizations
 
 Example:
-    PYTHONPATH=./tools python tools/agricultural_parcel_extraction/v2_vertex_guided_polygonize/edge_prob_watershed_chain_pslg_polygonize.py \
+    PYTHONPATH=./tools/postprocessing python tools/postprocessing/polygonization/edge_prob_watershed_chain_pslg_polygonize.py \
         --input_dir /path/to/edge_prob_maps \
         --vertex_json_folder /path/to/vertex_json \
         --parcel_mask_folder /path/to/parcel_masks \
-        --out_coco_json /path/to/pred.json
+        --disable_dense_ring_fallback --export_float --out_coco_json /path/to/pred.json
 """
 
 import argparse
@@ -30,33 +35,50 @@ from itertools import chain
 
 import cv2
 import numpy as np
+from shapely.geometry import Polygon
 from tqdm import tqdm
 
 from parcel_graph import (
     build_fallback_image_id_map,
+    face_support_ratio,
+    filter_snapped_points,
+    flatten_ring,
+    load_image_id_map,
+    load_parcel_mask,
+    resolve_image_id,
+    resolve_parcel_mask_path,
+    float_face_geometry,
+)
+from polygonize_utils import (
+    bbox_from_xy,
     build_global_segments,
     collect_boundary_vertices,
     compute_vertex_degrees,
-    face_support_ratio,
-    filter_snapped_points,
-    load_image_id_map,
-    load_parcel_mask,
     load_pred_vertices,
     make_canvas,
+    polygon_from_face,
     polygonize_from_segments,
-    resolve_image_id,
-    resolve_parcel_mask_path,
     snap_points_to_boundary,
     structural_corners_from_degrees,
+    break_segments_into_polylines,
+    draw_points,
+    draw_segments,
+    simplify_polyline_by_angle,
 )
-from polygonize_utils import break_segments_into_polylines, draw_points, draw_segments
-from parcel_graph import float_face_geometry
-from polygonize_utils import simplify_polyline_by_angle
 
 
 def add_chain_options(parser):
+    parser.add_argument("--snap_mode", choices=("global", "per_chain"), default="global",
+                        help="Find the nearest node on the whole graph or independently on each chain.")
+    parser.add_argument("--disable_anchor_suppression", action="store_true",
+                        help="Keep all snapped points, including matches at structural anchors.")
     parser.add_argument("--angle_thresh_deg", type=float, default=0.1,
                         help="Near-collinear angle threshold for chain simplification.")
+    export = parser.add_mutually_exclusive_group()
+    export.add_argument("--export_float", action="store_true", default=True,
+                        help="Preserve floating-point face geometry (default).")
+    export.add_argument("--export_int", dest="export_float", action="store_false",
+                        help="Round exported geometry to integer pixel coordinates.")
 
 
 def parse_args():
@@ -114,6 +136,8 @@ def parse_args():
     parser.add_argument("--corner_eps", type=float, default=2.0,
                         help="Radius for suppressing snapped points near structural anchors.")
     add_chain_options(parser)
+    parser.add_argument("--disable_dense_ring_fallback", action="store_true",
+                        help="Drop closed chains with fewer than three guided points.")
     parser.add_argument("--workers", type=int, default=1,
                         help="CPU workers for chain simplification and face filtering (default: 1).")
     parser.add_argument("--category_id", type=int, default=100,
@@ -149,14 +173,19 @@ def dedupe_points(points, closed):
 
 def snap_vertices(pred_xy, boundary_xy, dist_thresh, struct_corners, corner_eps):
     _, snapped = snap_points_to_boundary(pred_xy, boundary_xy, dist_thresh=dist_thresh)
+    if corner_eps is None:
+        return snapped
     return filter_snapped_points(snapped, struct_corners, corner_eps)
 
 
-def simplify_chain(chain_pts, closed, keep_set, struct_corners, angle_thresh_deg):
+def simplify_chain(chain_pts, closed, keep_set, struct_corners, angle_thresh_deg,
+                   allow_dense_fallback):
     if closed:
         kept = [p for p in chain_pts if p in keep_set]
         if len(kept) < 3:
-            return []
+            if not allow_dense_fallback or len(chain_pts) < 3:
+                return []
+            kept = chain_pts
     else:
         interior = [p for p in chain_pts[1:-1] if p in keep_set]
         kept = [chain_pts[0], *interior, chain_pts[-1]]
@@ -187,28 +216,49 @@ def segments_from_chain(points, closed):
     return segs
 
 
-def simplify_graph_chain(chain, global_keep, struct_corners, angle_thresh_deg):
+def simplify_graph_chain(chain, global_keep, pred_xy, struct_corners, dist_thresh,
+                         corner_eps, angle_thresh_deg, allow_dense_fallback):
     closed = chain[0] == chain[-1]
     points = dedupe_points(chain, closed=closed)
-    simplified = simplify_chain(points, closed, global_keep, struct_corners, angle_thresh_deg)
-    return segments_from_chain(simplified, closed=closed)
+    if global_keep is None:
+        # Count only this chain's matches for the original closed-loop fallback.
+        snapped = snap_vertices(pred_xy, np.asarray(points, dtype=np.int32),
+                                dist_thresh, struct_corners, corner_eps)
+        keep_set = snapped
+    else:
+        snapped = ()
+        keep_set = global_keep
+    simplified = simplify_chain(
+        points, closed, keep_set, struct_corners, angle_thresh_deg, allow_dense_fallback,
+    )
+    return segments_from_chain(simplified, closed=closed), snapped
 
 
 def simplify_chain_batch(chains, simplify):
     return list(map(simplify, chains))
 
 
-def build_simplified_segments(segments, struct_corners, pred_xy, image_shape,
-                              dist_thresh, corner_eps, angle_thresh_deg,
+def build_simplified_segments(segments, struct_corners, pred_xy, image_shape, snap_mode,
+                              dist_thresh, corner_eps, angle_thresh_deg, allow_dense_fallback,
                               workers=1):
     chains = break_segments_into_polylines(segments, struct_corners)
-    boundary_xy, _ = collect_boundary_vertices(segments, *image_shape, include_frame=True)
-    snapped_set = snap_vertices(pred_xy, boundary_xy, dist_thresh, struct_corners, corner_eps)
-    global_keep = struct_corners | snapped_set
+    snapped_set = set()
+    global_keep = None
+    if snap_mode == "global":
+        boundary_xy, _ = collect_boundary_vertices(segments, *image_shape, include_frame=True)
+        snapped_set = snap_vertices(pred_xy, boundary_xy, dist_thresh, struct_corners, corner_eps)
+        global_keep = struct_corners | snapped_set
+    elif snap_mode != "per_chain":
+        raise ValueError(f"Unknown snap mode: {snap_mode}")
+
     edge_keys = set()
     simplified_segments = []
-    simplify = partial(simplify_graph_chain, global_keep=global_keep,
-                       struct_corners=struct_corners, angle_thresh_deg=angle_thresh_deg)
+    simplify = partial(
+        simplify_graph_chain, global_keep=global_keep,
+        pred_xy=pred_xy if global_keep is None else None, struct_corners=struct_corners,
+        dist_thresh=dist_thresh, corner_eps=corner_eps, angle_thresh_deg=angle_thresh_deg,
+        allow_dense_fallback=allow_dense_fallback,
+    )
     workers = min(workers, len(chains))
     executor = ProcessPoolExecutor(max_workers=workers) if workers > 1 else nullcontext()
     with executor as pool:
@@ -220,7 +270,8 @@ def build_simplified_segments(segments, struct_corners, pred_xy, image_shape,
             batches = (chains[i:i + batch_size] for i in range(0, len(chains), batch_size))
             simplify_batch = partial(simplify_chain_batch, simplify=simplify)
             results = chain.from_iterable(pool.map(simplify_batch, batches))
-        for chain_edges in results:
+        for chain_edges, chain_snapped in results:
+            snapped_set.update(chain_snapped)
             for a, b in chain_edges:
                 key = norm_edge(a, b)
                 if key in edge_keys:
@@ -248,17 +299,41 @@ def save_chain_visualizations(vis_subdir, H, W, overdense_segments, simplified_s
     cv2.imwrite(os.path.join(vis_subdir, "step2_simplified_pslg.png"), simp)
 
 
-def export_face(face, parcel_mask01, num_snapped, num_anchors):
+def export_face(face, parcel_mask01, num_snapped, num_anchors, export_float=True):
     if face_support_ratio(face, parcel_mask01) < 0.5:
         return None
 
-    return {**float_face_geometry(face), "snapped_vertices": num_snapped, "anchors": num_anchors}
+    if export_float:
+        return {**float_face_geometry(face), "snapped_vertices": num_snapped, "anchors": num_anchors}
+
+    ring_dict = polygon_from_face(face)
+    if ring_dict is None:
+        return None
+
+    ext_vec = [(int(x), int(y)) for x, y in ring_dict["exterior"]]
+    if len(ext_vec) < 3:
+        return None
+    holes_vec = [[(int(x), int(y)) for x, y in hole]
+                 for hole in ring_dict["interiors"] if len(hole) >= 3]
+
+    poly = Polygon(ext_vec, holes=holes_vec if holes_vec else None)
+    if not poly.is_valid:
+        poly = poly.buffer(0)
+    if poly.is_empty or poly.area <= 0:
+        return None
+    return {
+        "segmentation": [flatten_ring(ext_vec)] + [flatten_ring(h) for h in holes_vec],
+        "bbox": bbox_from_xy(ext_vec),
+        "area": max(float(poly.area), 0.0),
+        "snapped_vertices": num_snapped,
+        "anchors": num_anchors,
+    }
 
 
 def process_one_label_map(label_map, vertex_json_path, parcel_mask_path,
                           dist_thresh, angle_thresh_deg, vis_subdir=None, *,
-                          corner_eps=2.0,
-                          workers=1, dense_graph_path=None, simplified_graph_path=None):
+                          corner_eps=2.0, allow_dense_fallback=True, snap_mode="global",
+                          workers=1, dense_graph_path=None, simplified_graph_path=None, export_float=True):
     print("[Polygonize] Loading tile-level vertices and parcel mask...")
     L = label_map.astype(np.int32)
     H, W = L.shape
@@ -295,9 +370,11 @@ def process_one_label_map(label_map, vertex_json_path, parcel_mask_path,
         struct_corners=struct_corners,
         pred_xy=pred_xy,
         image_shape=(H, W),
+        snap_mode=snap_mode,
         dist_thresh=dist_thresh,
         corner_eps=corner_eps,
         angle_thresh_deg=angle_thresh_deg,
+        allow_dense_fallback=allow_dense_fallback,
         workers=workers,
     )
     if simplified_graph_path is not None:
@@ -331,7 +408,7 @@ def process_one_label_map(label_map, vertex_json_path, parcel_mask_path,
     print("[Polygonize] Step 5 filtering candidate faces ...")
     make_instance = partial(
         export_face, parcel_mask01=parcel_mask01,
-        num_snapped=len(snapped_set), num_anchors=len(struct_corners),
+        num_snapped=len(snapped_set), num_anchors=len(struct_corners), export_float=export_float,
     )
     face_workers = min(workers, len(faces))
     # Share the tile mask across the face workers.
@@ -488,10 +565,13 @@ def main():
             dist_thresh=args.dist_thresh,
             angle_thresh_deg=args.angle_thresh_deg,
             vis_subdir=vis_subdir,
-            corner_eps=args.corner_eps,
+            snap_mode=args.snap_mode,
+            corner_eps=None if args.disable_anchor_suppression else args.corner_eps,
+            allow_dense_fallback=not args.disable_dense_ring_fallback,
             workers=args.workers,
             dense_graph_path=dense_path,
             simplified_graph_path=simplified_path,
+            export_float=args.export_float,
         )
         print(f"[Main] Chain polygonization done | time={time.perf_counter() - t0:.3f}s")
 

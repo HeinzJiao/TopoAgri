@@ -16,7 +16,7 @@ This repository provides the implementation of [TopoAgri: Agricultural Parcel De
 
 TopoAgri learns parcel and boundary semantics alongside a diffusion model that generates edge maps and vertex heatmaps in latent space. A watershed partition provides the initial shared boundary graph. The polygonizer snaps predicted vertices to this graph, simplifies each shared chain once, and extracts parcel faces. For large tiles, it first stitches the three raster predictions so that parcels can cross patch boundaries.
 
-Both datasets and both output scales use the same [polygonizer](tools/agricultural_parcel_extraction/v2_vertex_guided_polygonize/edge_prob_watershed_chain_pslg_polygonize.py).
+Both datasets and both output scales use the same [polygonizer](tools/postprocessing/polygonization/edge_prob_watershed_chain_pslg_polygonize.py).
 
 ## Model Zoo
 
@@ -161,6 +161,14 @@ Patch-level predictions are stitched into tile-level maps before polygonization.
 ### Reusing Decoded Predictions
 
 To reuse decoded predictions, pass `--output /path/to/predictions` to a post-processing command. This directory must contain `parcel_mask_viz/*.png`, `ddim/edge_mask_recon/*.npy` and `ddim/vertex_heatmap_recon/*.npy`. For tiles, each of these three directories contains one subdirectory per tile. The same flag selects the output location during testing. Intermediate files are retained.
+
+### Post-processing code
+
+Run the commands above from the repository root. The [post-processing tools](tools/postprocessing) are organized by task:
+
+- [Stitching](tools/postprocessing/stitching) averages overlapping edge predictions and crops the parcel masks and vertex heatmaps to their valid regions.
+- [Polygonization](tools/postprocessing/polygonization) partitions the edge map and simplifies shared boundary chains. Both patch and tile pipelines use the same graph routines.
+- [Ablations](tools/postprocessing/ablation) include independent contours, Douglas–Peucker simplification and the [skeleton graph](tools/postprocessing/ablation/skeleton_graph) for Table 11. The [B2PNet stitching scripts](tools/postprocessing/ablation/b2pnet_stitching) merge patch polygons for Table 12.
 
 ## Evaluation
 

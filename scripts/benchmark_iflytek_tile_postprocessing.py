@@ -17,7 +17,7 @@ from time import perf_counter
 
 ROOT = Path("outputs/iflytek_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_edgehead_multicue_kl4_b8/tile")
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
-PARCEL = TOOLS / "agricultural_parcel_extraction"
+POST = TOOLS / "postprocessing"
 
 
 def main():
@@ -31,7 +31,7 @@ def main():
     if args.workers < 1:
         parser.error("--workers must be positive")
 
-    sys.path[:0] = [str(TOOLS), str(PARCEL), str(PARCEL / "v2_vertex_guided_polygonize")]
+    sys.path[:0] = [str(POST), str(POST / "stitching"), str(POST / "polygonization")]
     import numpy as np
     from stitch_patch_predictions_to_tile_overlapavg import stitch_one_tile as stitch_edge
     from stitch_patch_predictions_to_tile_validcrop import stitch_one_tile as stitch_valid
@@ -110,4 +110,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

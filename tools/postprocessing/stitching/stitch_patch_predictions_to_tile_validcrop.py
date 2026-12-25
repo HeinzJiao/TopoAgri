@@ -67,7 +67,7 @@ It supports grayscale ``.png`` masks and ``.npy`` probability maps. The output
 format matches the input format for the selected files.
 
 Example:
-    python outputs/stitch_patch_predictions_to_tile.py \
+    python tools/postprocessing/stitching/stitch_patch_predictions_to_tile_validcrop.py \
         --input-dir /path/to/patch_predictions \
         --output-path /path/to/stitched_tile.npy \
         --suffix .npy \
@@ -276,11 +276,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-    """
-    python outputs/stitch_patch_predictions_to_tile.py \
-        --input-dir ./outputs/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_kl4_b8/test_overlap_512_256/prob_map_npy/8_cambodia \
-        --output-path ./outputs/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_kl4_b8/test_overlap_512_256/prob_map_8_cambodia.npy \
-        --suffix .npy \
-        --margin 128
-    """

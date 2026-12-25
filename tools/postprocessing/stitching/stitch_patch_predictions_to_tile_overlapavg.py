@@ -20,7 +20,7 @@ It supports grayscale `.png` masks and `.npy` probability maps. The output
 format matches the input format for the selected files.
 
 Example:
-    python tools/agricultural_parcel_extraction/stitch_patch_predictions_to_tile_overlapavg.py \
+    python tools/postprocessing/stitching/stitch_patch_predictions_to_tile_overlapavg.py \
         --input-dir /path/to/patch_predictions \
         --output-path /path/to/stitched_tile.npy \
         --suffix .npy

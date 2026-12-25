@@ -11,15 +11,16 @@ from pathlib import Path
 import numpy as np
 from shapely.geometry import Polygon
 
-tools = Path(__file__).resolve().parents[1] / "tools"
-sys.path[:0] = [str(tools), str(tools / "agricultural_parcel_extraction/v2_vertex_guided_polygonize")]
+post = Path(__file__).resolve().parents[1] / "tools" / "postprocessing"
+sys.path[:0] = [str(post), str(post / "polygonization")]
 from edge_prob_watershed_chain_pslg_polygonize import export_face, simplify_chain, snap_vertices
 
 
 class ChainGlobalTests(unittest.TestCase):
     def test_closed_chain_requires_three_guides(self):
         points = [(0, 0), (4, 0), (4, 4), (0, 4)]
-        self.assertEqual(simplify_chain(points, True, set(points[:2]), set(), 0.1), [])
+        self.assertEqual(simplify_chain(points, True, set(points[:2]), set(), 0.1,
+                                        allow_dense_fallback=False), [])
 
     def test_nearest_node_only(self):
         nodes = np.array([[10, 10], [12, 10], [14, 10]])
@@ -32,4 +33,3 @@ class ChainGlobalTests(unittest.TestCase):
         self.assertEqual(result["segmentation"][0][:2], [1.25, 1.5])
         self.assertEqual(result["area"], face.area)
         self.assertEqual(result["bbox"], [1.25, 1.5, 3.75, 4.5])
-

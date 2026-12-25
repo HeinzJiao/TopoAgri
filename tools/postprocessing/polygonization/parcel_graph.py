@@ -1,30 +1,21 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Read parcel predictions, match COCO IDs and process patch batches."""
+"""Match parcel inputs, score faces and export patch batches as COCO predictions."""
+import argparse
+import json
 import os
 import sys
-import json
-import argparse
-import time
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
 from functools import partial
-import numpy as np
+from pathlib import Path
+
 import cv2
-from shapely.geometry import Polygon
+import numpy as np
 from tqdm import tqdm
 
-from polygonize_utils import (
-    load_pred_vertices,
-    build_global_segments,
-    polygonize_from_segments,
-    compute_vertex_degrees,
-    structural_corners_from_degrees,
-    collect_boundary_vertices,
-    snap_points_to_boundary,
-    make_canvas,
-    draw_segments,
-)
+# Allow sibling CLI scripts to find tools/postprocessing/polygonize_utils.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def build_parser(description="Polygonize full-coverage region label maps with a PSLG-style pipeline."):
@@ -49,6 +40,8 @@ def build_parser(description="Polygonize full-coverage region label maps with a 
                         help="Snap radius for predicted vertices to the boundary graph (pixels)")
     parser.add_argument("--corner_eps", type=float, default=2.0,
                         help="Radius for suppressing snapped points too close to structural anchors (pixels)")
+    parser.add_argument("--disable_dense_ring_fallback", action="store_true",
+                        help="Drop rings with fewer than three guided points instead of keeping the dense ring")
     parser.add_argument("--category_id", type=int, default=100,
                         help="COCO category_id for all predictions")
     parser.add_argument("--score", type=float, default=1.0,
@@ -83,8 +76,6 @@ def resolve_image_id(file_name, file_to_id, stem_to_id, fallback_image_id=None):
     stem = os.path.splitext(os.path.basename(file_name))[0]
     if stem in stem_to_id:
         return stem_to_id[stem]
-    if stem.endswith("_offset") and stem[:-7] in stem_to_id:
-        return stem_to_id[stem[:-7]]
     if fallback_image_id is not None:
         return int(fallback_image_id)
     raise KeyError(f"Cannot find image_id for {file_name} in COCO GT json")
@@ -192,6 +183,7 @@ def _polygonize_patch(task, args, process_image):
         parcel_mask_path=parcel_mask_path,
         dist_thresh=args.dist_thresh,
         corner_eps=args.corner_eps,
+        allow_dense_fallback=not args.disable_dense_ring_fallback,
         vis_subdir=os.path.join(args.vis_dir, stem) if args.vis_dir is not None else None,
     )
     predictions = [
@@ -278,7 +270,6 @@ def polygonize_folder(args, process_image):
         json.dump(coco_predictions, f, ensure_ascii=False)
 
     print(f"Done. COCO predictions saved to: {args.out_coco_json}")
-
 
 
 def float_face_geometry(face):

@@ -46,13 +46,12 @@ to exactly one region.
 Optional patch-boundary-aware recovery:
 - `--add_patch_boundary` enables a simple patch-boundary boost before
   smoothing and watershed.
-- This is intended as a mild v2 ablation inspired by the v3 PB idea.
 - When enabled, a border band with width `--patch_boundary_width` is boosted
   to at least `--patch_boundary_value` through a `max(...)` update, so the
   default behavior remains unchanged unless the flag is provided.
 
 Example:
-    python tools/agricultural_parcel/edge_prob_watershed_region_label.py \
+    python tools/postprocessing/polygonization/edge_prob_watershed_region_label.py \
         --input_dir /path/to/edge_prob_maps \
         --output_dir /path/to/region_label_maps \
         --out_vis_dir /path/to/region_vis
@@ -417,7 +416,9 @@ def main():
 
         stem = os.path.splitext(fname)[0]
         out_path = os.path.join(args.output_dir, stem + ".npy")
-        np.save(out_path, labels)
+        # Only narrow the saved array. Watershed and visualization keep Int32 IDs.
+        dtype = np.uint16 if labels.max() <= np.iinfo(np.uint16).max else np.int32
+        np.save(out_path, labels.astype(dtype, copy=False), allow_pickle=False)
 
         if args.out_vis_dir is not None:
             vis = colorize_labels(labels, seed=args.seed)
@@ -444,31 +445,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-    """
-    Usage Example:
-    python tools/agricultural_parcel/edge_prob_watershed_region_label.py \
-        --input_dir ./outputs/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_kl4_b8/ddim/edge_mask_recon \
-        --output_dir ./outputs/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_kl4_b8/ddim/region_label_maps \
-        --out_vis_dir ./outputs/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_kl4_b8/ddim/region_vis
-
-    python tools/agricultural_parcel/edge_prob_watershed_region_label.py \
-    --input_dir ./outputs/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_kl4_b8/ddim/edge_mask_recon \
-    --output_dir ./outputs/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_kl4_b8/ddim/v2_vertex_guided_polygonize/region_label_maps \
-    --out_vis_dir ./outputs/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_kl4_b8/ddim/v2_vertex_guided_polygonize/region_vis \
-    --out_seed_mask_raw_vis_dir ./outputs/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_kl4_b8/ddim/v2_vertex_guided_polygonize/seed_raw_vis \
-    --out_seed_mask_vis_dir ./outputs/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_kl4_b8/ddim/v2_vertex_guided_polygonize/seed_vis \
-    --out_markers_vis_dir ./outputs/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_kl4_b8/ddim/v2_vertex_guided_polygonize/markers_vis \
-    --out_smooth_vis_dir ./outputs/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_kl4_b8/ddim/v2_vertex_guided_polygonize/smooth_vis \
-    --gaussian_sigma 1.0
-
-    input 
-    - smooth -> 
-    smooth_vis 
-    - edge_prob <= float(seed_threshold) 
-    seed_mask_raw_vis
-    - remove small objects -> 
-    seed_mask_vis 
-    - cv2.connectedComponents ->
-    markers
-    """

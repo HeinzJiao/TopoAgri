@@ -1,12 +1,13 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""Shared graph construction, vertex snapping and chain simplification."""
+"""Shared boundary graph construction, simplification and visualization."""
+
 import json
+
 import cv2
 import numpy as np
 from scipy.spatial import cKDTree
-from shapely.geometry import LineString, MultiLineString, Polygon
-from shapely.ops import unary_union, polygonize
+from shapely.geometry import LineString, MultiLineString
+from shapely.ops import polygonize, unary_union
+
 
 def load_pred_vertices(json_path):
     with open(json_path, 'r') as f:
@@ -303,3 +304,42 @@ def simplify_polyline_by_angle(
     return pts.reshape(-1).astype(
         type(flat_coords[0]) if len(flat_coords) > 0 else np.float32
     ).tolist()
+
+
+def bbox_from_xy(poly_xy):
+    xs = [p[0] for p in poly_xy]
+    ys = [p[1] for p in poly_xy]
+    x0, y0 = float(min(xs)), float(min(ys))
+    x1, y1 = float(max(xs)), float(max(ys))
+    return [x0, y0, x1 - x0, y1 - y0]
+
+
+def polygon_from_face(face_poly):
+    ext = list(face_poly.exterior.coords)
+    if len(ext) <= 3:
+        return None
+    if ext[0] == ext[-1]:
+        ext = ext[:-1]
+    exterior = np.array(ext, dtype=np.float32).round().astype(np.int32)
+
+    holes = []
+    for ring in face_poly.interiors:
+        coords = list(ring.coords)
+        if len(coords) <= 3:
+            continue
+        if coords[0] == coords[-1]:
+            coords = coords[:-1]
+        holes.append(np.array(coords, dtype=np.float32).round().astype(np.int32))
+
+    return {"exterior": exterior, "interiors": holes}
+
+
+def draw_circle_points_on_canvas(canvas, points_xy, color, radius):
+    h, w = canvas.shape[:2]
+    bgr = tuple(int(v) for v in color)
+    radius = int(radius)
+    for x, y in points_xy:
+        ix, iy = int(x), int(y)
+        if 0 <= iy < h and 0 <= ix < w:
+            cv2.circle(canvas, (ix, iy), radius, bgr, -1, lineType=cv2.LINE_AA)
+    return canvas

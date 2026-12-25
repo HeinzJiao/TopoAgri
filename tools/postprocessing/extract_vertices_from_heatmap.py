@@ -8,7 +8,7 @@ and saves the extracted vertex coordinates as `.json`. It can process a whole
 directory or a single heatmap selected by name.
 
 Example:
-    python tools/extract_vertices_from_heatmap.py \
+    python tools/postprocessing/extract_vertices_from_heatmap.py \
         --input_dir /path/to/heatmaps \
         --save_dir /path/to/vertices_json \
         --threshold 0.1
