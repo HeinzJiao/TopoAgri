@@ -58,8 +58,8 @@ def metrics(counts):
     if conditional is not None:
         identity = math.isclose(strict, coverage * conditional, rel_tol=1e-12, abs_tol=1e-15)
         if not identity:
-            raise ArithmeticError("Strict SER factorization failed")
-    ratios = dict(matched_pair_coverage=coverage, conditional_ser=conditional, strict_ser=strict)
+            raise ArithmeticError("SER factorization failed")
+    ratios = dict(MBLR=coverage, SER_matched=conditional, SER=strict)
     if "legacy_recalled_length" in counts:
         ratios["legacy_ser"] = counts["legacy_recalled_length"] / gt if gt else None
     return {**{k + "_pct": 100 * v if v is not None else None for k, v in ratios.items()},

@@ -15,9 +15,9 @@ from pathlib import Path
 from time import perf_counter
 
 
-ROOT = Path("outputs/iflytek_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_edgehead_multicue_kl4_b8/tile")
+ROOT = Path("outputs/iflytek_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_edgehead_multicue_kl4_b8/test_overlap_512_256")
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
-POST = TOOLS / "postprocessing"
+PARCEL = TOOLS / "agricultural_parcel_extraction"
 
 
 def main():
@@ -31,7 +31,7 @@ def main():
     if args.workers < 1:
         parser.error("--workers must be positive")
 
-    sys.path[:0] = [str(POST), str(POST / "stitching"), str(POST / "polygonization")]
+    sys.path[:0] = [str(TOOLS), str(PARCEL), str(PARCEL / "v2_vertex_guided_polygonize")]
     import numpy as np
     from stitch_patch_predictions_to_tile_overlapavg import stitch_one_tile as stitch_edge
     from stitch_patch_predictions_to_tile_validcrop import stitch_one_tile as stitch_valid
@@ -74,8 +74,8 @@ def main():
     image_id = resolve_image_id(edge.name, *load_image_id_map(args.gt_dir / (args.tile + ".json")))
     instances, stats = process_one_label_map(
         labels, str(vertices), str(mask), dist_thresh=5.0, angle_thresh_deg=0.1,
-        corner_eps=2.0,
-        workers=args.workers,
+        corner_eps=2.0, snap_mode="global", allow_dense_fallback=False,
+        workers=args.workers, export_float=True,
     )
     predictions = [
         dict(image_id=image_id, category_id=100, segmentation=obj["segmentation"],

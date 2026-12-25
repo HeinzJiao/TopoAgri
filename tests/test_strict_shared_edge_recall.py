@@ -32,7 +32,7 @@ class StrictSERTest(unittest.TestCase):
 
     def test_exact(self):
         metrics, edge = self.measure(GT)
-        for field in ("matched_pair_coverage_pct", "conditional_ser_pct", "strict_ser_pct", "legacy_ser_pct"):
+        for field in ("MBLR_pct", "SER_matched_pct", "SER_pct", "legacy_ser_pct"):
             self.assertEqual(metrics[field], 100)
         self.assertTrue(metrics["identity_verified"])
         self.assertEqual((edge["pred_id_i"], edge["pred_id_j"]), (10, 11))
@@ -40,7 +40,7 @@ class StrictSERTest(unittest.TestCase):
 
     def test_gap(self):
         metrics, edge = self.measure([rect(0, 9.875), rect(10.125, 20)])
-        self.assertEqual(metrics["strict_ser_pct"], 0)
+        self.assertEqual(metrics["SER_pct"], 0)
         self.assertEqual(metrics["legacy_ser_pct"], 100)
         self.assertEqual(edge["failure_reason"], "no predicted shared edge")
 
@@ -55,21 +55,21 @@ class StrictSERTest(unittest.TestCase):
         self.assertEqual(edge["failure_reason"], "unmatched")
         self.assertIsNone(edge["pred_id_j"])
         self.assertIsNone(edge["pred_shared_length"])
-        self.assertIsNone(metrics["conditional_ser_pct"])
+        self.assertIsNone(metrics["SER_matched_pct"])
         self.assertIsNone(metrics["identity_verified"])
-        self.assertEqual(metrics["strict_ser_pct"], 0)
+        self.assertEqual(metrics["SER_pct"], 0)
 
     def test_misalignment(self):
         metrics, edge = self.measure([rect(0, 12.125), rect(12.125, 20)])
         self.assertEqual(edge["pred_shared_length"], 10)
         self.assertEqual(edge["failure_reason"], "misalignment")
-        self.assertEqual(metrics["strict_ser_pct"], 0)
+        self.assertEqual(metrics["SER_pct"], 0)
 
     def test_partial(self):
         metrics, edge = self.measure([GT[0], [10, 0, 20, 0, 20, 10, 11, 10, 11, 4, 10, 4]])
         self.assertEqual(edge["pred_shared_length"], 4)
         self.assertEqual(edge["recalled_length"], 6)
-        self.assertEqual(metrics["strict_ser_pct"], 60)
+        self.assertEqual(metrics["SER_pct"], 60)
 
     def test_mixed_intersection_keeps_only_lines(self):
         # A separate point at y=9 must contribute no buffer to the recalled length.
@@ -87,7 +87,7 @@ class StrictSERTest(unittest.TestCase):
         short = annotations([rect(0, 10, 4.99), rect(10, 20, 4.99)])
         _, c, edges, _ = strict.evaluate_image((None, 0, short, short))
         self.assertFalse(edges)
-        self.assertIsNone(strict.metrics(c)["strict_ser_pct"])
+        self.assertIsNone(strict.metrics(c)["SER_pct"])
 
     def test_island_shares_hole_boundary(self):
         hole = [2.25, 2, 8.25, 2, 8.25, 8, 2.25, 8]
@@ -114,13 +114,17 @@ class StrictSERTest(unittest.TestCase):
                 ("tiles", ["--gt-dir", gt, "--pred-dir", pred, "--places", "a", "b", "--workers", "2"]),
             ):
                 out = root / mode
-                subprocess.run([sys.executable, "-B", script, *args, "--output", out, "--compare-legacy"],
+                result = subprocess.run([sys.executable, "-B", script, *args, "--output", out, "--compare-legacy"],
                                check=True, capture_output=True)
                 summary = json.loads((out / "summary.json").read_text())
-                self.assertAlmostEqual(summary["matched_pair_coverage_pct"], 100 if mode == "patch" else 100 / 3)
-                self.assertEqual(summary["strict_ser_pct"], 60 if mode == "patch" else 20)
-                self.assertEqual(summary["conditional_ser_pct"], 60)
+                self.assertAlmostEqual(summary["MBLR_pct"], 100 if mode == "patch" else 100 / 3)
+                self.assertEqual(summary["SER_pct"], 60 if mode == "patch" else 20)
+                self.assertEqual(summary["SER_matched_pct"], 60)
                 self.assertTrue(summary["identity_verified"])
+                self.assertEqual(json.loads(result.stdout), summary)
+                expected = {"MBLR_pct", "SER_matched_pct", "SER_pct", "legacy_ser_pct"}
+                for record in [summary, *(json.loads(line) for line in (out / "per_image.jsonl").read_text().splitlines())]:
+                    self.assertEqual({k for k in record if k.endswith("_pct")}, expected)
                 rows = [json.loads(line) for line in (out / "per_edge.jsonl").read_text().splitlines()]
                 self.assertEqual([r["tile"] for r in rows], [None] if mode == "patch" else ["a", "b"])
 

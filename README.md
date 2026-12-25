@@ -8,15 +8,15 @@
   </p>
 </div>
 
+> **Project status:** TopoAgri is under active development. We continue to improve the code, documentation and reproducibility of the experiments.
+
 ## Overview
 
 This repository provides the implementation of [TopoAgri: Agricultural Parcel Delineation with Semantic-Guided Diffusion and Topologically Consistent Polygonization](https://arxiv.org/abs/2609.07520) by Weiqin Jiao, Xiaolong Zuo and Claudio Persello.
 
-*The codebase is being further refined for readability and usability.*
-
 TopoAgri learns parcel and boundary semantics alongside a diffusion model that generates edge maps and vertex heatmaps in latent space. A watershed partition provides the initial shared boundary graph. The polygonizer snaps predicted vertices to this graph, simplifies each shared chain once, and extracts parcel faces. For large tiles, it first stitches the three raster predictions so that parcels can cross patch boundaries.
 
-Both datasets and both output scales use the same [polygonizer](tools/postprocessing/polygonization/edge_prob_watershed_chain_pslg_polygonize.py).
+Both datasets use the same [tile polygonizer](tools/agricultural_parcel_extraction/v2_vertex_guided_polygonize/edge_prob_watershed_chain_pslg_polygonize.py).
 
 ## Model Zoo
 
@@ -42,7 +42,6 @@ python -m pip install --no-build-isolation mmcv==1.7.2
 
 ```bash
 python -c "import torch, mmcv, timm, shapely, selective_scan_cuda_oflex; print(torch.__version__, torch.version.cuda, shapely.__version__)"
-python run.py --help
 python -m unittest discover -s tests
 ```
 
@@ -85,7 +84,14 @@ Extract the autoencoder archive before use.
 
 ### TopoAgri checkpoints
 
-With the [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/guides/cli) installed, run the command for your dataset from the TopoAgri repository root. Each command downloads the checkpoint and its companion files into the matching `OUTPUT_DIR`.
+Install the [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/guides/cli) in the active environment.
+
+```bash
+python -m pip install -U huggingface_hub
+hf --help
+```
+
+Run the download command for your dataset from the repository root. The checkpoint and its companion files go into the corresponding model output directory.
 
 ```bash
 hf download HeinzJiao/TopoAgri-AI4SmallFarms \
@@ -97,91 +103,253 @@ hf download HeinzJiao/TopoAgri-iFLYTEK \
 
 If you download only the PTH file from the Model Zoo, place it in the same directory shown above and create a one-line `last_checkpoint` file there containing the path to the PTH file relative to the repository root or its absolute path.
 
-With the test data and pretrained components in place, go directly to [inference and topological reconstruction](#inference-and-topological-reconstruction). [run.py](run.py) uses the matching [configuration](config-files/topo_agri) and the default edge and vertex scales for each released checkpoint.
+### Dataset configuration
+
+Use Bash from the repository root. Select one dataset and keep the same shell for the commands below. With pretrained weights, skip preprocessing and training and go to [Testing](#testing) after setting the common paths.
+
+The test images and tile-level COCO annotations are distributed separately. The lists below cover the 10 AI4SmallFarms tiles and 15 iFLYTEK tiles. For iFLYTEK, the patch directory and COCO image stem include `_offset`. The annotation and prediction JSON filenames omit it.
+
+**AI4SmallFarms**
+
+```bash
+dataset=ai4smallfarms
+data=../AI4SmallFarms
+suffix=''
+edge_scale=0.103377
+vertex_scale=0.084019
+places=(8_cambodia 12_cambodia 16_cambodia 21_cambodia 26_vietnam 27_vietnam 30_vietnam 46_vietnam 56_vietnam 58_cambodia)
+```
+
+**iFLYTEK**
+
+```bash
+dataset=iflytek
+data=../iFLYTEK
+suffix=_offset
+edge_scale=0.105203
+vertex_scale=0.085096
+places=(CGDZ_8 CGDZ_10 CGHA_20 CGHA_21 CGHE_12 CGJC_22 CGJN_15 CGJQ_14 CGLY_17 CGMY_8 CGSG_18 CGSH_12 CGWH_17 CGZJ_21 CGZY_23)
+```
+
+**Common paths**
+
+```bash
+set -e
+model="${dataset}_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_edgehead_multicue_kl4_b8"
+cfg="config-files/topo_agri/$model.yaml"
+vae=config-files/autoencoder_kl_f4.yaml
+exp="outputs/$model"
+R="$exp/test_overlap_512_256"
+G="$data/whole_Json"
+D="$R/pred"
+T=tools/agricultural_parcel_extraction
+S=scripts/agricultural_parcel_extraction
+F="$S/evaluation4Farms"
+export PYTHONPATH="$PWD:$PWD/tools:$PWD/$T:$PWD/$T/v2_vertex_guided_polygonize:$PWD/$F/eval_ciou${PYTHONPATH:+:$PYTHONPATH}"
+```
 
 ## Offline Data Preprocessing
 
+For either dataset, start with RGB patches in `$data/train/images` and parcel annotations in `$data/annotations/train.json`. Generate two-pixel edges, parcel masks and vertex heatmaps, then encode the augmented edge and vertex targets with KL-f4.
+
 ```bash
-python run.py ai4smallfarms prepare
-python run.py iflytek prepare
+train="$data/train"
+edge="$train/edge_masks_w2_0255_augmented"
+heat="$train/vertex_heatmaps_sigma-3_augmented"
+python data/coco_to_pslg_and_edge_gt.py \
+  --coco_json_file "$data/annotations/train.json" --image_folder "$train/images" \
+  --out_vis_folder "$train/vis_pslg" --out_json_folder "$train/pslg_json" \
+  --out_edge_mask_folder "$edge/rot0" --edge_mask_thickness 2 \
+  --out_vertex_json_folder "$train/vertices"
+python data/coco_to_mask.py --coco_json_file "$data/annotations/train.json" \
+  --mask_output_folder "$train/parcel_masks_0255"
+python data/convert_mask_01_0255.py --root "$edge/rot0" --out_root "$train/masks" --mode 0255_to_01
+python data/convert_mask_01_0255.py --root "$train/parcel_masks_0255" --out_root "$train/parcel_masks" --mode 0255_to_01
+python data/generate_vertex_heatmaps.py --json_dir "$train/vertices" --save_dir "$heat/rot0" --sigma 3
+for folder in "$edge" "$heat"; do
+  python data/augment_heatmap_d4.py --input_dir "$folder/rot0" --output_dir "$folder" --transforms flip_h flip_v
+done
+for aug in rot0 flip_h flip_v; do
+  python latent_encoder_accelerated.py --config "$vae" --input "$edge/$aug" \
+    --output_dir "$train/edge_mask_augmented_latent_kl-4/$aug" --type mask \
+    --batch-size 4 --num-workers 8 --scale-samples 128
+  python latent_encoder_accelerated.py --config "$vae" --input "$heat/$aug" \
+    --output_dir "$train/heatmap_augmented_latent_kl-4/$aug" --type heatmap \
+    --batch-size 4 --num-workers 8 --scale-samples 128
+done
 ```
-
-The [runner](run.py) generates edge masks, parcel masks and vertex heatmaps from the training annotations. It uses the kl-f4 autoencoder to encode the edge and vertex targets and their augmented versions. Each training image needs matching masks and latent tensors under the following directories.
-
-```text
-train/
-├── masks/
-├── parcel_masks/
-├── edge_mask_augmented_latent_kl-4/{rot0,flip_h,flip_v}/z/
-└── heatmap_augmented_latent_kl-4/{rot0,flip_h,flip_v}/z/
-```
-
-The encoder estimates scales from up to 128 samples per augmentation and writes each estimate to `scale_factor.txt`. For a new training run, check the rot0 scales and pass the corresponding `--edge-scale` and `--vertex-scale` to both test stages.
 
 ## Training
 
-```bash
-python run.py ai4smallfarms train
-python run.py iflytek train
-```
+Run the command for the dataset you prepared. The configuration sets the checkpoint directory. Keep downloaded weights separate from new training runs.
 
-The main runs use batch size 8. Each writes to `outputs/<configuration-stem>/`. To resume, run `PYTHONPATH=. python scripts/train_iter.py --config-file <path-to-yaml> --resume` with the original configuration.
-
-## Inference and Topological Reconstruction
-
-### Patch level
+**AI4SmallFarms**
 
 ```bash
-python run.py ai4smallfarms patch-test
-python run.py ai4smallfarms patch-post
-python run.py iflytek patch-test
-python run.py iflytek patch-post
+python scripts/train_iter.py --config-file config-files/topo_agri/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_edgehead_multicue_kl4_b8.yaml
 ```
 
-The test stage runs 200 DDIM steps and decodes edge and vertex latents. The post-processing stage writes one COCO prediction list to `outputs/<configuration-stem>/patch/pred.json` in patch-local pixel coordinates.
-
-### Tile level
+**iFLYTEK**
 
 ```bash
-python run.py ai4smallfarms tile-test
-python run.py ai4smallfarms tile-post
-python run.py iflytek tile-test
-python run.py iflytek tile-post
+python scripts/train_iter.py --config-file config-files/topo_agri/iflytek_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_edgehead_multicue_kl4_b8.yaml
 ```
 
-By default these commands process all available tile folders. To run one tile, pass the same selection to both stages.
+## Testing
+
+### Patch inference
+
+Use the [dataset configuration](#dataset-configuration) for the corresponding model. Each command processes all overlapping patches in each test tile with 200 DDIM steps. Use a fresh output directory when changing checkpoints. Random initialization of the diffusion sampler can cause small differences between runs.
+
+**AI4SmallFarms**
 
 ```bash
-python run.py iflytek tile-test --tiles CGDZ_8_offset
-python run.py iflytek tile-post --tiles CGDZ_8_offset --workers 4
+checkpoint=$(cat "$exp/last_checkpoint")
+test -f "$checkpoint"
+for place in "${places[@]}"; do
+  tile="$place"
+  python scripts/infer_image_tiles.py --config-file "$cfg" --checkpoint "$checkpoint" \
+    --input-path "../AI4SmallFarms/test_overlap_512_256/$tile" --output-dir "$R" \
+    --sampler ddim --ddim-steps 200
+done
 ```
 
-Patch-level predictions are stitched into tile-level maps before polygonization. The resulting parcel polygons are saved to `outputs/<configuration-stem>/tile/pred/<place>.json` in tile pixel coordinates.
+**iFLYTEK**
 
-### Reusing Decoded Predictions
+```bash
+checkpoint=$(cat "$exp/last_checkpoint")
+test -f "$checkpoint"
+for place in "${places[@]}"; do
+  tile="${place}_offset"
+  python scripts/infer_image_tiles.py --config-file "$cfg" --checkpoint "$checkpoint" \
+    --input-path "../iFLYTEK/test_overlap_512_256/$tile" --output-dir "$R" \
+    --sampler ddim --ddim-steps 200
+done
+```
 
-To reuse decoded predictions, pass `--output /path/to/predictions` to a post-processing command. This directory must contain `parcel_mask_viz/*.png`, `ddim/edge_mask_recon/*.npy` and `ddim/vertex_heatmap_recon/*.npy`. For tiles, each of these three directories contains one subdirectory per tile. The same flag selects the output location during testing. Intermediate files are retained.
+### Latent decoding
 
-### Post-processing code
+Decode the edge and vertex predictions for the selected dataset. The scale factors in the dataset configuration correspond to the released weights. For newly trained models, check the scale factors saved by the encoder.
 
-Run the commands above from the repository root. The [post-processing tools](tools/postprocessing) are organized by task:
+```bash
+for place in "${places[@]}"; do
+  tile="$place$suffix"
+  python latent_decoder_accelerated.py --config "$vae" --type mask \
+    --latent_dir "$R/ddim/edge_mask_latent_pt/$tile" --scale_factor "$edge_scale" \
+    --npy_dir "$R/ddim/edge_mask_recon/$tile" --output_dir "$R/ddim/edge_mask_recon_vis/$tile" \
+    --batch-size 8 --num-workers 8
+  python latent_decoder_accelerated.py --config "$vae" --type heatmap \
+    --latent_dir "$R/ddim/vertex_heatmap_latent_pt/$tile" --scale_factor "$vertex_scale" \
+    --npy_dir "$R/ddim/vertex_heatmap_recon/$tile" --output_dir "$R/ddim/vertex_heatmap_recon_vis/$tile" \
+    --batch-size 8 --num-workers 8
+done
+```
 
-- [Stitching](tools/postprocessing/stitching) averages overlapping edge predictions and crops the parcel masks and vertex heatmaps to their valid regions.
-- [Polygonization](tools/postprocessing/polygonization) partitions the edge map and simplifies shared boundary chains. Both patch and tile pipelines use the same graph routines.
-- [Ablations](tools/postprocessing/ablation) include independent contours, Douglas–Peucker simplification and the [skeleton graph](tools/postprocessing/ablation/skeleton_graph) for Table 11. The [B2PNet stitching scripts](tools/postprocessing/ablation/b2pnet_stitching) merge patch polygons for Table 12.
+## Post-processing
+
+### Stitch patch predictions
+
+Both datasets use overlap averaging for edge probabilities and valid-region cropping for parcel masks and vertex heatmaps. For example, the first stitched tile is `8_cambodia` for AI4SmallFarms and `CGDZ_8_offset` for iFLYTEK.
+
+```bash
+masks="$R/stitched_tile_validcrop/parcel_mask_viz"
+heatmaps="$R/ddim/stitched_tile_validcrop/vertex_heatmap_recon"
+edges="$R/ddim/stitched_tile_overlapavg/edge_mask_recon"
+vertices="$R/ddim/stitched_tile_validcrop/vertices"
+mkdir -p "$D"
+for place in "${places[@]}"; do
+  tile="$place$suffix"
+  python "$T/stitch_patch_predictions_to_tile_validcrop.py" --input-dir "$R/parcel_mask_viz" \
+    --output-path "$masks" --tile_names "$tile" --suffix .png --margin 128
+  python "$T/stitch_patch_predictions_to_tile_validcrop.py" --input-dir "$R/ddim/vertex_heatmap_recon" \
+    --output-path "$heatmaps" --tile_names "$tile" --suffix .npy --margin 128
+  python "$T/stitch_patch_predictions_to_tile_overlapavg.py" --input-dir "$R/ddim/edge_mask_recon" \
+    --output-path "$edges" --tile_names "$tile" --suffix .npy --mask_patch_boundary_px 2
+done
+```
+
+### Extract vertices and reconstruct polygons
+
+Extract local maxima from the stitched heatmaps, partition the edge map with watershed and simplify shared boundary chains. The polygonizer uses the tile annotation to look up the image ID. It writes floating-point polygons to `$D/8_cambodia.json`, `$D/CGDZ_8.json` and the corresponding files for the other tiles.
+
+```bash
+python tools/extract_vertices_from_heatmap.py --input_dir "$heatmaps" --save_dir "$vertices" \
+  --kernel_size 3 --threshold 0.5
+for place in "${places[@]}"; do
+  tile="$place$suffix"
+  python "$T/v2_vertex_guided_polygonize/edge_prob_watershed_chain_pslg_polygonize.py" \
+    --input_dir "$edges" --debug_file "$tile.npy" --vertex_json_folder "$vertices" \
+    --parcel_mask_folder "$masks" --coco_gt_json "$G/$place.json" \
+    --gaussian_sigma 1.0 --seed_threshold 0.1 --min_seed_area 1000 \
+    --background_seed_min_area 16 --seed_parcel_threshold 0.5 --snap_mode global \
+    --dist_thresh 5.0 --corner_eps 2.0 --angle_thresh_deg 0.1 \
+    --disable_dense_ring_fallback --export_float --workers 8 --out_coco_json "$D/$place.json"
+done
+```
+
+The commands export floating-point coordinates directly. The archived AI4SmallFarms predictions were exported from saved simplified graphs using [the replay script](tools/agricultural_parcel_extraction/v2_vertex_guided_polygonize/diagnostics/replay_simplified_graph.py).
 
 ## Evaluation
 
-For optional failure-case plots, install rasterio with `python -m pip install rasterio`. Use the [evaluation scripts](scripts/agricultural_parcel_extraction) for instance metrics, shared edge recall and topology audits. For example, after running AI4SmallFarms inference, evaluate the patch predictions and one tile with the following commands.
+Use the full test split for each dataset. The commands read tile-level COCO annotations from `$G` and predictions from `$D`. To evaluate existing predictions, set `D` to the directory containing one JSON file per place. Image IDs must match the corresponding annotations.
+
+### Pixel-level coverage
+
+Report intersection over union (IoU) and boundary IoU (BIoU) as percentages. The same command also computes CIoU and N-ratio.
 
 ```bash
-EXP=outputs/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_edgehead_multicue_kl4_b8
-EVAL=scripts/agricultural_parcel_extraction
-python "$EVAL/eval_PRF1_patch_coco.py" --gt-file ../AI4SmallFarms/annotations/test.json --dt-file "$EXP/patch/pred.json"
-python "$EVAL/evaluation4Farms/eval_goc_guc_gtc_tiles.py" --gt-dir ../AI4SmallFarms/whole_Json --pred-dir "$EXP/tile/pred" --places 8_cambodia --output "$EXP/tile/metrics.json"
+python "$F/eval_ciou/cIoU_fast.py" --gt-dir "$G" --pred-dir "$D" --places "${places[@]}"
 ```
 
-For iFLYTEK, use its experiment folder and annotation directories, and pass the place name without `_offset` to the tile evaluator.
+### Geometric fidelity
+
+Use the complexity-aware IoU (CIoU) and vertex count ratio (N-ratio) from the preceding command. Express CIoU as a percentage and retain N-ratio as a ratio. The standard evaluator unions polygon rings. Use `cIoU_fast_holeaware.py` only when the first ring is an exterior and all remaining rings are holes.
+
+Compute polygon and line segment distance (PoLiS) and mean maximum tangent angle error (MTA) over the same tiles.
+
+```bash
+python "$F/eval_ciou/polis.py" --gt-dir "$G" --pred-dir "$D" --places "${places[@]}"
+python "$F/eval_ciou/angle_eval.py" --gt-dir "$G" --pred-dir "$D" --places "${places[@]}" --workers 8
+```
+
+### Object-level correctness
+
+Use `FINAL MACRO (mean over places)` for precision, recall and F1 at IoU thresholds of 0.50, 0.75 and 0.90. Report each score and its mean across thresholds as percentages.
+
+```bash
+python "$F/eval_coco_Json/eval_PRF1_whole_coco.py" --gt-root "$G" --pred-root "$D" \
+  --places "${places[@]}" --iou-thrs 0.50 0.75 0.90 --score-thrs 0.0
+```
+
+### Parcel map topology
+
+#### Internal topological validity
+
+Count invalid polygons, overlapping polygon pairs and valid tiles. Report the summed pairwise overlap area in square pixels. Each run creates a new report directory.
+
+```bash
+reports=$(mktemp -d "$R/metrics.XXXXXXXX")
+python "$S/audit_vector_topology.py" --pred "$D" --places "${places[@]}" \
+  --workers 8 --output "$reports/audit"
+cat "$reports/audit/summary.json"
+```
+
+#### Reference topological fidelity
+
+Use the report directory created above. The summary aggregates shared boundary lengths across the full test set. Per-image values are available in `per_image.jsonl`.
+
+```bash
+python "$S/eval_strict_shared_edge_recall.py" --gt-dir "$G" --pred-dir "$D" \
+  --places "${places[@]}" --iou-thresh 0.5 --min-shared-len 5 --tolerance 2 \
+  --score-thresh 0 --output "$reports/strict_ser"
+cat "$reports/strict_ser/summary.json"
+```
+
+| Metric | Field in `summary.json` |
+| --- | --- |
+| MBLR | `MBLR_pct` |
+| SER<sub>matched</sub> | `SER_matched_pct` |
+| SER | `SER_pct` |
 
 ## Citation
 
@@ -210,4 +378,4 @@ If you use TopoAgri in your research, please cite our [paper](https://arxiv.org/
 
 ## Acknowledgements
 
-TopoAgri builds on [ACPV-Net](https://github.com/HeinzJiao/ACPV-Net). We thank the authors of [HiSup](https://github.com/SarahwXU/HiSup), [LDPoly](https://github.com/HeinzJiao/LDPoly), [VMamba](https://github.com/MzeroMiko/VMamba), [Latent Diffusion](https://github.com/CompVis/latent-diffusion) and [MMCV](https://github.com/open-mmlab/mmcv), and the teams behind AI4SmallFarms and iFLYTEK.
+We thank the B2PNet authors for providing the polygon stitching scripts for Table 12. TopoAgri builds on [ACPV-Net](https://github.com/HeinzJiao/ACPV-Net). We thank the authors of [HiSup](https://github.com/SarahwXU/HiSup), [LDPoly](https://github.com/HeinzJiao/LDPoly), [VMamba](https://github.com/MzeroMiko/VMamba), [Latent Diffusion](https://github.com/CompVis/latent-diffusion) and [MMCV](https://github.com/open-mmlab/mmcv), and the teams behind AI4SmallFarms and iFLYTEK.

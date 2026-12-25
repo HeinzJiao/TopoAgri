@@ -488,7 +488,7 @@ if __name__ == "__main__":
     main()
 
     """
-    PYTHONPATH=./:$PYTHONPATH python scripts/infer_image.py --config-file config-files/topo_agri/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_kl4_b8.yaml \
+    PYTHONPATH=./:$PYTHONPATH python scripts/infer_image.py --config-file config-files/ai4smallfarms_full_vmamba-s_m_vh-ldm_dualseg_jointlatent_kl4_b8.yaml \
         --input-path ../AI4SmallFarms/test_overlap_512_256/58_cambodia \
         --sampler ddim \
         --ddim-steps 200 \
