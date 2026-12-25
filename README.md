@@ -332,7 +332,7 @@ cat "$reports/audit/summary.json"
 
 #### Reference topological fidelity
 
-Use the report directory created above. The summary aggregates shared boundary lengths across the full test set. Per-image values are available in `per_image.jsonl`.
+Compute MBLR, SER<sub>matched</sub>, and SER over the entire test set.
 
 ```bash
 python "$S/eval_strict_shared_edge_recall.py" --gt-dir "$G" --pred-dir "$D" \
@@ -340,12 +340,6 @@ python "$S/eval_strict_shared_edge_recall.py" --gt-dir "$G" --pred-dir "$D" \
   --score-thresh 0 --output "$reports/strict_ser"
 cat "$reports/strict_ser/summary.json"
 ```
-
-| Metric | Field in `summary.json` |
-| --- | --- |
-| MBLR | `MBLR_pct` |
-| SER<sub>matched</sub> | `SER_matched_pct` |
-| SER | `SER_pct` |
 
 ## Citation
 
