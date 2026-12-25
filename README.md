@@ -16,8 +16,6 @@ This repository provides the implementation of [TopoAgri: Agricultural Parcel De
 
 TopoAgri learns parcel and boundary semantics alongside a diffusion model that generates edge maps and vertex heatmaps in latent space. A watershed partition provides the initial shared boundary graph. The polygonizer snaps predicted vertices to this graph, simplifies each shared chain once, and extracts parcel faces. For large tiles, it first stitches the three raster predictions so that parcels can cross patch boundaries.
 
-Both datasets use the same [tile polygonizer](tools/agricultural_parcel_extraction/v2_vertex_guided_polygonize/edge_prob_watershed_chain_pslg_polygonize.py).
-
 ## Model Zoo
 
 | Training dataset | Checkpoint |
@@ -71,7 +69,7 @@ parent/
     └── whole_Json/CGDZ_8.json
 ```
 
-Use RGB patches of 512 × 512 pixels. Keep image stems aligned with COCO file names. For tile inference, supply overlapping patches with stride 256. The four coordinate fields encode the patch extent in tile pixels. The iFLYTEK tile directory includes `_offset` and the annotation file omits it. The polygonizer reads the COCO image catalog to associate predictions with image IDs. The default parcel category ID is 100.
+Use RGB patches of 512 × 512 pixels. Keep image stems aligned with COCO file names. For tile inference, supply overlapping patches with stride 256. The four coordinate fields encode the patch extent in tile pixels. For iFLYTEK, the patch directory and COCO image stem include `_offset`. The annotation and prediction JSON filenames omit it. The polygonizer reads the COCO image catalog to associate predictions with image IDs. The default parcel category ID is 100.
 
 ## Required Pretrained Weights
 
@@ -107,7 +105,7 @@ If you download only the PTH file from the Model Zoo, place it in the same direc
 
 Use Bash from the repository root. Select one dataset and keep the same shell for the commands below. With pretrained weights, skip preprocessing and training and go to [Testing](#testing) after setting the common paths.
 
-The test images and tile-level COCO annotations are distributed separately. The lists below cover the 10 AI4SmallFarms tiles and 15 iFLYTEK tiles. For iFLYTEK, the patch directory and COCO image stem include `_offset`. The annotation and prediction JSON filenames omit it.
+The test images and tile-level COCO annotations are distributed separately. The lists below cover the 10 AI4SmallFarms tiles and 15 iFLYTEK tiles.
 
 **AI4SmallFarms**
 
@@ -181,7 +179,7 @@ done
 
 ## Training
 
-Run the command for the dataset you prepared. The configuration sets the checkpoint directory. Keep downloaded weights separate from new training runs.
+Train TopoAgri using the corresponding dataset configuration. Keep pretrained checkpoints separate from new training runs.
 
 **AI4SmallFarms**
 
@@ -249,7 +247,7 @@ done
 
 ### Stitch patch predictions
 
-Both datasets use overlap averaging for edge probabilities and valid-region cropping for parcel masks and vertex heatmaps. For example, the first stitched tile is `8_cambodia` for AI4SmallFarms and `CGDZ_8_offset` for iFLYTEK.
+Both datasets use overlap averaging for edge probabilities and valid-region cropping for parcel masks and vertex heatmaps.
 
 ```bash
 masks="$R/stitched_tile_validcrop/parcel_mask_viz"
@@ -270,7 +268,7 @@ done
 
 ### Extract vertices and reconstruct polygons
 
-Extract local maxima from the stitched heatmaps, partition the edge map with watershed and simplify shared boundary chains. The polygonizer uses the tile annotation to look up the image ID. It writes floating-point polygons to `$D/8_cambodia.json`, `$D/CGDZ_8.json` and the corresponding files for the other tiles.
+Extract vertices from the stitched heatmaps and reconstruct parcel polygons through watershed partitioning and vertex-guided shared-boundary simplification. Predictions are saved as `$D/<place>.json`.
 
 ```bash
 python tools/extract_vertices_from_heatmap.py --input_dir "$heatmaps" --save_dir "$vertices" \
@@ -287,8 +285,6 @@ for place in "${places[@]}"; do
 done
 ```
 
-The commands export floating-point coordinates directly. The archived AI4SmallFarms predictions were exported from saved simplified graphs using [the replay script](tools/agricultural_parcel_extraction/v2_vertex_guided_polygonize/diagnostics/replay_simplified_graph.py).
-
 ## Evaluation
 
 Use the full test split for each dataset. The commands read tile-level COCO annotations from `$G` and predictions from `$D`. To evaluate existing predictions, set `D` to the directory containing one JSON file per place. Image IDs must match the corresponding annotations.
@@ -303,7 +299,7 @@ python "$F/eval_ciou/cIoU_fast.py" --gt-dir "$G" --pred-dir "$D" --places "${pla
 
 ### Geometric fidelity
 
-Use the complexity-aware IoU (CIoU) and vertex count ratio (N-ratio) from the preceding command. Express CIoU as a percentage and retain N-ratio as a ratio. The standard evaluator unions polygon rings. Use `cIoU_fast_holeaware.py` only when the first ring is an exterior and all remaining rings are holes.
+Use the complexity-aware IoU (CIoU) and vertex count ratio (N-ratio) from the preceding command. Express CIoU as a percentage and retain N-ratio as a ratio.
 
 Compute polygon and line segment distance (PoLiS) and mean maximum tangent angle error (MTA) over the same tiles.
 
@@ -378,4 +374,4 @@ If you use TopoAgri in your research, please cite our [paper](https://arxiv.org/
 
 ## Acknowledgements
 
-We thank the B2PNet authors for providing the polygon stitching scripts for Table 12. TopoAgri builds on [ACPV-Net](https://github.com/HeinzJiao/ACPV-Net). We thank the authors of [HiSup](https://github.com/SarahwXU/HiSup), [LDPoly](https://github.com/HeinzJiao/LDPoly), [VMamba](https://github.com/MzeroMiko/VMamba), [Latent Diffusion](https://github.com/CompVis/latent-diffusion) and [MMCV](https://github.com/open-mmlab/mmcv), and the teams behind AI4SmallFarms and iFLYTEK.
+We thank the authors of B2PNet for sharing their polygon stitching implementation. TopoAgri builds on [ACPV-Net](https://github.com/HeinzJiao/ACPV-Net). We thank the authors of [HiSup](https://github.com/SarahwXU/HiSup), [LDPoly](https://github.com/HeinzJiao/LDPoly), [VMamba](https://github.com/MzeroMiko/VMamba), [Latent Diffusion](https://github.com/CompVis/latent-diffusion) and [MMCV](https://github.com/open-mmlab/mmcv), and the teams behind AI4SmallFarms and iFLYTEK.
