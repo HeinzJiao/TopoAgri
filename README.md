@@ -45,31 +45,39 @@ python -m unittest discover -s tests
 
 ## Datasets and Checkpoints
 
-Place the two dataset directories beside the repository. The example shows the AI4SmallFarms layout. Use the same structure for iFLYTEK. The [dataset catalog](topomapper/config/paths_catalog.py) resolves the training and test paths.
+Place each dataset beside the repository as expected by the [dataset catalog](topomapper/config/paths_catalog.py).
 
 ```text
 parent/
 ├── TopoAgri/
 ├── AI4SmallFarms/
-│   ├── annotations/
-│   │   ├── train.json
-│   │   └── test.json
+│   ├── annotations/{train,test}.json
 │   ├── train/images/
 │   ├── test/images/
-│   ├── test_overlap_512_256/
-│   │   └── 8_cambodia/
-│   │       └── 8_cambodia_Sx_0_Sy_0_Ex_512_Ey_512.png
-│   └── whole_Json/
-│       └── 8_cambodia.json
+│   ├── test_overlap_512_256/8_cambodia/
+│   │   └── 8_cambodia_Sx_0_Sy_0_Ex_512_Ey_512.tif
+│   └── whole_Json/8_cambodia.json
 └── iFLYTEK/
-    ├── annotations/
+    ├── annotations/{train,test}.json
     ├── train/images/
     ├── test/images/
+    ├── whole_tif/CGDZ_8_offset.tif
     ├── test_overlap_512_256/CGDZ_8_offset/
+    │   └── CGDZ_8_offset_Sx_0_Sy_0_Ex_512_Ey_512.tif
     └── whole_Json/CGDZ_8.json
 ```
 
-Use RGB patches of 512 × 512 pixels. Keep image stems aligned with COCO file names. For tile inference, supply overlapping patches with stride 256. The four coordinate fields encode the patch extent in tile pixels. For iFLYTEK, the patch directory and COCO image stem include `_offset`. The annotation and prediction JSON filenames omit it. The polygonizer reads the COCO image catalog to associate predictions with image IDs. The default parcel category ID is 100.
+Tile inference uses 512 × 512 patches with a stride of 256 pixels. Keep the pixel coordinates in each filename for stitching. For iFLYTEK, retain `_offset` in tile names and COCO image records but omit it from ground-truth and prediction JSON filenames. The default parcel category ID is 100.
+
+### Generating iFLYTEK test patches
+
+Place the 15 official four-band test tiles (`<region>_offset.tif`) in `../iFLYTEK/whole_tif/` and run the [patch generator](data/build_iflytek_test_overlap.py). It reads bands 3, 2, 1 to match the released checkpoint and writes one folder per tile.
+
+```bash
+python -m pip install rasterio
+python data/build_iflytek_test_overlap.py \
+  --input-dir ../iFLYTEK/whole_tif --output-dir ../iFLYTEK/test_overlap_512_256
+```
 
 ## Required Pretrained Weights
 
@@ -103,7 +111,7 @@ If you download only the PTH file from the Model Zoo, place it in the same direc
 
 ### Dataset configuration
 
-Use Bash from the repository root. Select one dataset and keep the same shell for the commands below. With pretrained weights, skip preprocessing and training and go to [Testing](#testing) after setting the common paths.
+Use Bash from the repository root. Select one dataset and keep the same shell for the commands below. With pretrained weights, skip the offline preprocessing and training steps and go to [Testing](#testing) after setting the common paths.
 
 The test images and tile-level COCO annotations are distributed separately. The lists below cover the 10 AI4SmallFarms tiles and 15 iFLYTEK tiles.
 
@@ -148,7 +156,7 @@ export PYTHONPATH="$PWD:$PWD/tools:$PWD/$T:$PWD/$T/v2_vertex_guided_polygonize:$
 
 ## Offline Data Preprocessing
 
-For either dataset, start with RGB patches in `$data/train/images` and parcel annotations in `$data/annotations/train.json`. Generate two-pixel edges, parcel masks and vertex heatmaps, then encode the augmented edge and vertex targets with KL-f4.
+Match the training images to `annotations/train.json`. Generate two-pixel edges, parcel masks and vertex heatmaps, then encode the augmented edge and vertex targets with KL-f4.
 
 ```bash
 train="$data/train"
