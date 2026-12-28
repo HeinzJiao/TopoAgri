@@ -343,10 +343,10 @@ cat "$reports/audit/summary.json"
 Compute MBLR, SER<sub>matched</sub>, and SER over the entire test set.
 
 ```bash
-python "$S/eval_strict_shared_edge_recall.py" --gt-dir "$G" --pred-dir "$D" \
+python "$S/eval_shared_edge_recall.py" --gt-dir "$G" --pred-dir "$D" \
   --places "${places[@]}" --iou-thresh 0.5 --min-shared-len 5 --tolerance 2 \
-  --score-thresh 0 --output "$reports/strict_ser"
-cat "$reports/strict_ser/summary.json"
+  --score-thresh 0 --output "$reports/ser"
+cat "$reports/ser/summary.json"
 ```
 
 ## Citation

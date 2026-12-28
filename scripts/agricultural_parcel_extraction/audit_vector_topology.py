@@ -26,7 +26,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 import shapely
-from shapely.geometry import LinearRing, Polygon, mapping
+from shapely.geometry import mapping
 from shapely.ops import unary_union
 from tqdm import tqdm
 
@@ -36,64 +36,17 @@ else:
     import eval_shared_edge_recall as coco
 
 try:
-    from shapely import geos_version, geos_version_string, is_valid_reason
+    from shapely import geos_version, geos_version_string
 except ImportError:  # Shapely 1.x
     from shapely.geos import geos_version, geos_version_string
-    from shapely.validation import explain_validity as is_valid_reason
 
 COVERAGE = (hasattr(shapely, "coverage_is_valid") and
             hasattr(shapely, "coverage_invalid_edges") and geos_version >= (3, 12, 0))
 
-POLYGON_FIELDS = ("image_id", "polygon_id", "annotation_index", "valid", "reason",
-                  "self_intersection", "degenerate", "ring_issues", "valid_area",
-                  "coverage_invalid_edges", "invalid_view", "coverage_view")
+POLYGON_FIELDS = coco.POLYGON_FIELDS
+inspect_polygon = coco.inspect_polygon
 PAIR_FIELDS = ("image_id", "polygon_id_a", "polygon_id_b", "annotation_index_a",
                "annotation_index_b", "area", "bounds", "geometry", "view")
-
-
-def inspect_polygon(image_id, index, annotation):
-    rings = annotation.get("segmentation")
-    row = dict.fromkeys(POLYGON_FIELDS)
-    row.update(image_id=image_id, polygon_id=annotation.get("id", index),
-               annotation_index=index, valid=False, self_intersection=False,
-               degenerate=False, ring_issues=[])
-    outlines, geom = [], None
-    if not isinstance(rings, list) or not rings:
-        row["reason"] = "Missing or non-polygon segmentation"
-        row["degenerate"] = rings == []
-        return row, geom, outlines
-
-    for i, flat in enumerate(rings):
-        issues = []
-        coords = None
-        if isinstance(flat, list) and all(type(v) in (float, int) and math.isfinite(v) for v in flat):
-            coords = coco.ring_from_flat_list(flat)
-        if coords is None:
-            issues.append("Expected at least three finite numeric xy pairs")
-            if isinstance(flat, list) and len(flat) < 6:
-                row["degenerate"] = True
-        else:
-            outlines.append(coords)
-            ring = LinearRing(coords)
-            if not ring.is_valid:
-                reason = is_valid_reason(ring)
-                issues.append(reason)
-                row["self_intersection"] |= "self-intersection" in reason.lower()
-            if len(set(coords)) < 3 or Polygon(ring).area == 0:
-                issues.append("Collapsed or zero-area ring")
-                row["degenerate"] = True
-        if issues:
-            row["ring_issues"].append({"ring_index": i, "reasons": issues})
-
-    if len(outlines) == len(rings):
-        geom = Polygon(outlines[0], outlines[1:])
-        row["reason"] = is_valid_reason(geom)
-        row["self_intersection"] |= "self-intersection" in row["reason"].lower()
-        row["degenerate"] |= geom.is_empty or geom.area == 0
-        row["valid"] = geom.is_valid and not row["degenerate"] and not row["ring_issues"]
-    else:
-        row["reason"] = "Polygon cannot be constructed from all exported rings"
-    return row, geom, outlines
 
 
 def area_from_coordinates(geom):

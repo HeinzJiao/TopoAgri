@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.agricultural_parcel_extraction import eval_strict_shared_edge_recall as strict
+from scripts.agricultural_parcel_extraction import eval_shared_edge_recall as ser
 
 
 def rect(x0, x1, height=10):
@@ -23,12 +23,12 @@ def annotations(rings):
 GT = [rect(0, 10), rect(10, 20)]
 
 
-class StrictSERTest(unittest.TestCase):
+class SharedEdgeRecallTest(unittest.TestCase):
     def measure(self, rings, gt=GT):
-        _, counts, edges, _ = strict.evaluate_image(
+        _, counts, edges, _ = ser.evaluate_image(
             (None, 0, annotations(gt), annotations(rings)), compare_legacy=True)
         self.assertEqual(len(edges), 1)
-        return strict.metrics(counts), edges[0]
+        return ser.metrics(counts), edges[0]
 
     def test_exact(self):
         metrics, edge = self.measure(GT)
@@ -80,25 +80,25 @@ class StrictSERTest(unittest.TestCase):
     def test_invalid_hole_and_short_edge(self):
         invalid = dict(id=99, image_id=0, segmentation=[GT[0], [0, 1, 2]])
         anns = [invalid, *annotations(GT)]
-        _, c, edges, excluded = strict.evaluate_image((None, 0, anns, anns))
+        _, c, edges, excluded = ser.evaluate_image((None, 0, anns, anns))
         self.assertEqual((c["excluded_gt"], c["excluded_pred"]), (1, 1))
         self.assertEqual([x["id"] for x in excluded], [99, 99])
         self.assertEqual(edges[0]["pred_id_i"], 10)
         short = annotations([rect(0, 10, 4.99), rect(10, 20, 4.99)])
-        _, c, edges, _ = strict.evaluate_image((None, 0, short, short))
+        _, c, edges, _ = ser.evaluate_image((None, 0, short, short))
         self.assertFalse(edges)
-        self.assertIsNone(strict.metrics(c)["SER_pct"])
+        self.assertIsNone(ser.metrics(c)["SER_pct"])
 
     def test_island_shares_hole_boundary(self):
         hole = [2.25, 2, 8.25, 2, 8.25, 8, 2.25, 8]
         anns = annotations([rect(0, 10), hole])
         anns[0]["segmentation"].append(hole)
-        _, c, edges, _ = strict.evaluate_image((None, 0, anns, anns))
+        _, c, edges, _ = ser.evaluate_image((None, 0, anns, anns))
         self.assertEqual(len(edges), 1)
         self.assertEqual((c["gt_length"], c["recalled_length"]), (24, 24))
 
     def test_cli_patch_tile_micro(self):
-        script = Path(strict.__file__)
+        script = Path(ser.__file__)
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as temp:
             root = Path(temp)
             gt, pred = root / "gt", root / "pred"

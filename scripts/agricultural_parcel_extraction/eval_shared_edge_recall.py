@@ -1,43 +1,37 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+"""Measure length-weighted recovery of actual shared polygon boundaries.
 
-"""
-Compute object-aware shared edge recall for COCO polygon predictions.
+    python eval_shared_edge_recall.py --gt-file gt.json --dt-file pred.json --output report
+    python eval_shared_edge_recall.py --gt-dir gt --pred-dir pred --workers 12 --output report
 
-The metric evaluates whether GT-adjacent parcels are recovered as two distinct
-predicted parcels with a common boundary near the GT shared edge. GT and
-prediction instances are matched with greedy one-to-one IoU matching. A GT
-shared edge contributes recall only when both adjacent GT parcels match two
-different predicted parcels.
-
-The reported shared_edge_recall is length-weighted:
-
-    shared_edge_recall = recalled_gt_shared_edge_length / total_gt_shared_edge_length
-
-Inputs:
-- A single GT/prediction pair via --gt-json and --pred-json, or
-- Directories named <place>.json via --gt-dir, --pred-dir, and --places.
-
-Predictions can be either a COCO results list or a COCO dict with "annotations".
-
-Example:
-    python scripts/agricultural_parcel_extraction/eval_shared_edge_recall.py \
-        --gt-dir /path/to/gt_dir \
-        --pred-dir /path/to/pred_dir \
-        --places place_a place_b \
-        --workers 8
+The first ring is the exterior and subsequent rings are holes. Invalid instances
+are excluded before matching. Percentages with a zero denominator are JSON null.
 """
 
 import argparse
 import json
-import multiprocessing
-import os
+import math
 from collections import defaultdict
+from contextlib import ExitStack
+from functools import partial
+from multiprocessing import Pool
 from numbers import Integral
+from pathlib import Path
 
-import numpy as np
-from shapely.geometry import Polygon
+from shapely.geometry import LinearRing, MultiLineString, Polygon
 from shapely.strtree import STRtree
+from tqdm import tqdm
+
+try:
+    from shapely import is_valid_reason
+except ImportError:  # Shapely 1.x
+    from shapely.validation import explain_validity as is_valid_reason
+
+
+POLYGON_FIELDS = ("image_id", "polygon_id", "annotation_index", "valid", "reason",
+                  "self_intersection", "degenerate", "ring_issues", "valid_area",
+                  "coverage_invalid_edges", "invalid_view", "coverage_view")
 
 
 def load_json(path):
@@ -79,54 +73,6 @@ def ring_from_flat_list(flat_ring):
     if len(coords) < 4:
         return None
     return coords
-
-
-def segmentation_to_geometry(segmentation):
-    if not isinstance(segmentation, list) or not segmentation:
-        return None
-
-    outer = ring_from_flat_list(segmentation[0])
-    if outer is None:
-        return None
-
-    holes = []
-    for hole_ring in segmentation[1:]:
-        hole = ring_from_flat_list(hole_ring)
-        if hole is not None:
-            holes.append(hole)
-
-    geom = Polygon(shell=outer, holes=holes)
-    if geom.is_empty:
-        return None
-    if not geom.is_valid:
-        geom = geom.buffer(0)
-    if geom.is_empty:
-        return None
-    return geom
-
-
-def prepare_instances(grouped_annotations):
-    grouped_instances = defaultdict(list)
-
-    for image_id, annotations in grouped_annotations.items():
-        for local_idx, ann in enumerate(annotations):
-            geom = segmentation_to_geometry(ann.get("segmentation", []))
-            if geom is None:
-                continue
-            area = float(geom.area)
-            if area <= 0.0:
-                continue
-            grouped_instances[image_id].append(
-                {
-                    "local_idx": local_idx,
-                    "id": ann.get("id", local_idx),
-                    "geometry": geom,
-                    "area": area,
-                    "boundary": geom.boundary,
-                }
-            )
-
-    return grouped_instances
 
 
 def bounds_intersect(bounds_a, bounds_b):
@@ -247,7 +193,7 @@ def extract_gt_shared_edges(gt_instances, min_shared_len):
     return shared_edges
 
 
-def evaluate_shared_edge(shared_edge, gt_to_pred, pred_by_local_idx, tolerance):
+def evaluate_legacy_edge(shared_edge, gt_to_pred, pred_by_local_idx, tolerance):
     gt_i = shared_edge["gt_i"]
     gt_j = shared_edge["gt_j"]
     edge_len = shared_edge["length"]
@@ -270,238 +216,228 @@ def evaluate_shared_edge(shared_edge, gt_to_pred, pred_by_local_idx, tolerance):
     return score, edge_len, recalled_len
 
 
-def evaluate_image(gt_annotations, pred_annotations, iou_thresh, min_shared_len, tolerance):
-    gt_instances = prepare_instances({0: gt_annotations}).get(0, [])
-    pred_instances = prepare_instances({0: pred_annotations}).get(0, [])
+def inspect_polygon(image_id, index, annotation):
+    rings = annotation.get("segmentation")
+    row = dict.fromkeys(POLYGON_FIELDS)
+    row.update(image_id=image_id, polygon_id=annotation.get("id", index),
+               annotation_index=index, valid=False, self_intersection=False,
+               degenerate=False, ring_issues=[])
+    outlines, geom = [], None
+    if not isinstance(rings, list) or not rings:
+        row["reason"] = "Missing or non-polygon segmentation"
+        row["degenerate"] = rings == []
+        return row, geom, outlines
 
-    shared_edges = extract_gt_shared_edges(gt_instances, min_shared_len)
-    gt_to_pred = match_gt_to_pred(gt_instances, pred_instances, iou_thresh)
-    pred_by_local_idx = {inst["local_idx"]: inst for inst in pred_instances}
+    for i, flat in enumerate(rings):
+        issues = []
+        coords = None
+        if isinstance(flat, list) and all(type(v) in (float, int) and math.isfinite(v) for v in flat):
+            coords = ring_from_flat_list(flat)
+        if coords is None:
+            issues.append("Expected at least three finite numeric xy pairs")
+            if isinstance(flat, list) and len(flat) < 6:
+                row["degenerate"] = True
+        else:
+            outlines.append(coords)
+            ring = LinearRing(coords)
+            if not ring.is_valid:
+                reason = is_valid_reason(ring)
+                issues.append(reason)
+                row["self_intersection"] |= "self-intersection" in reason.lower()
+            if len(set(coords)) < 3 or Polygon(ring).area == 0:
+                issues.append("Collapsed or zero-area ring")
+                row["degenerate"] = True
+        if issues:
+            row["ring_issues"].append({"ring_index": i, "reasons": issues})
 
-    total_shared_len = 0.0
-    recalled_shared_len = 0.0
-    recalled_edges = 0
-    edge_scores = []
-
-    for shared_edge in shared_edges:
-        score, edge_len, recalled_len = evaluate_shared_edge(
-            shared_edge=shared_edge,
-            gt_to_pred=gt_to_pred,
-            pred_by_local_idx=pred_by_local_idx,
-            tolerance=tolerance,
-        )
-        total_shared_len += edge_len
-        recalled_shared_len += recalled_len
-        edge_scores.append(score)
-        if score > 0.0:
-            recalled_edges += 1
-
-    shared_edge_recall = recalled_shared_len / total_shared_len if total_shared_len > 0.0 else 0.0
-    mean_edge_score = float(np.mean(edge_scores)) if edge_scores else 0.0
-
-    return {
-        "num_gt_instances": len(gt_instances),
-        "num_pred_instances": len(pred_instances),
-        "num_gt_shared_edges": len(shared_edges),
-        "num_recalled_shared_edges": recalled_edges,
-        "total_shared_edge_length": total_shared_len,
-        "recalled_shared_edge_length": recalled_shared_len,
-        "shared_edge_recall": shared_edge_recall,
-        "mean_shared_edge_score": mean_edge_score,
-    }
-
-
-def evaluate_prediction_file(gt_path, pred_path, score_thresh, category_id, iou_thresh, min_shared_len, tolerance):
-    gt_data = load_json(gt_path)
-    pred_data = normalize_pred_data(load_json(pred_path))
-
-    gt_grouped = group_annotations_by_image(gt_data, score_thresh=0.0, category_id=category_id)
-    pred_grouped = group_annotations_by_image(pred_data, score_thresh=score_thresh, category_id=category_id)
-
-    image_ids = sorted({img["id"] for img in gt_data.get("images", [])})
-    if not image_ids:
-        image_ids = sorted(set(gt_grouped.keys()))
-
-    image_results = []
-    total_shared_len = 0.0
-    recalled_shared_len = 0.0
-    total_shared_edges = 0
-    recalled_shared_edges = 0
-
-    for image_id in image_ids:
-        result = evaluate_image(
-            gt_annotations=gt_grouped.get(image_id, []),
-            pred_annotations=pred_grouped.get(image_id, []),
-            iou_thresh=iou_thresh,
-            min_shared_len=min_shared_len,
-            tolerance=tolerance,
-        )
-        result["image_id"] = image_id
-        image_results.append(result)
-
-        total_shared_len += result["total_shared_edge_length"]
-        recalled_shared_len += result["recalled_shared_edge_length"]
-        total_shared_edges += result["num_gt_shared_edges"]
-        recalled_shared_edges += result["num_recalled_shared_edges"]
-
-    shared_edge_recall = recalled_shared_len / total_shared_len if total_shared_len > 0.0 else 0.0
-    macro_recall = float(np.mean([r["shared_edge_recall"] for r in image_results])) if image_results else 0.0
-
-    return {
-        "gt_path": gt_path,
-        "pred_path": pred_path,
-        "num_images": len(image_results),
-        "num_gt_shared_edges": total_shared_edges,
-        "num_recalled_shared_edges": recalled_shared_edges,
-        "total_shared_edge_length": total_shared_len,
-        "recalled_shared_edge_length": recalled_shared_len,
-        "shared_edge_recall": shared_edge_recall,
-        "shared_edge_recall_macro": macro_recall,
-        "images": image_results,
-    }
+    if len(outlines) == len(rings):
+        geom = Polygon(outlines[0], outlines[1:])
+        row["reason"] = is_valid_reason(geom)
+        row["self_intersection"] |= "self-intersection" in row["reason"].lower()
+        row["degenerate"] |= geom.is_empty or geom.area == 0
+        row["valid"] = geom.is_valid and not row["degenerate"] and not row["ring_issues"]
+    else:
+        row["reason"] = "Polygon cannot be constructed from all exported rings"
+    return row, geom, outlines
 
 
-def evaluate_file_pair(task):
-    gt_path, pred_path, args_dict = task
-    return evaluate_prediction_file(
-        gt_path=gt_path,
-        pred_path=pred_path,
-        score_thresh=args_dict["score_thresh"],
-        category_id=args_dict["category_id"],
-        iou_thresh=args_dict["iou_thresh"],
-        min_shared_len=args_dict["min_shared_len"],
-        tolerance=args_dict["tolerance"],
-    )
+def instances(annotations, side, excluded):
+    result = []
+    for index, ann in enumerate(annotations):
+        row, geom, _ = inspect_polygon(ann["image_id"], index, ann)
+        if not row["valid"]:
+            excluded.append(dict(side=side, id=row["polygon_id"], local_idx=index,
+                                 reason=row["reason"], ring_issues=row["ring_issues"]))
+            continue
+        result.append(dict(id=row["polygon_id"], local_idx=index, geometry=geom,
+                           area=geom.area, boundary=geom.boundary))
+    return result
 
 
-def parse_args():
-    parser = argparse.ArgumentParser(
-        description="Compute object-aware shared edge recall for COCO polygon predictions."
-    )
-    parser.add_argument("--gt-json", help="Single GT COCO JSON file.")
-    parser.add_argument("--pred-json", help="Single prediction JSON file.")
-    parser.add_argument("--gt-dir", help="Directory containing GT COCO JSON files named <place>.json.")
-    parser.add_argument("--pred-dir", help="Directory containing prediction JSON files named <place>.json.")
-    parser.add_argument("--places", nargs="+", default=None,
-                        help="Place names to evaluate when --gt-dir and --pred-dir are used.")
-    parser.add_argument("--score-thresh", type=float, default=0.0,
-                        help="Filter predictions with score below this threshold.")
-    parser.add_argument("--category-id", type=int, default=None,
-                        help="Optional category id to evaluate.")
-    parser.add_argument("--iou-thresh", type=float, default=0.5,
-                        help="IoU threshold for greedy one-to-one GT-to-pred matching.")
-    parser.add_argument("--min-shared-len", type=float, default=5.0,
-                        help="Minimum GT shared edge length to evaluate.")
-    parser.add_argument("--tolerance", type=float, default=2.0,
-                        help="Distance tolerance in pixels for matching predicted boundaries to GT shared edges.")
-    parser.add_argument("--workers", type=int, default=0,
-                        help="Number of worker processes for evaluating multiple files.")
-    parser.add_argument("--output", default=None,
-                        help="Optional path to save a JSON report.")
-    return parser.parse_args()
+def line_parts(geom):
+    if geom.geom_type == "LineString" and geom.length > 0:
+        yield geom
+    elif geom.geom_type in ("MultiLineString", "GeometryCollection"):
+        for part in geom.geoms:
+            yield from line_parts(part)
 
 
-def build_file_pairs(args):
-    single_mode = args.gt_json is not None or args.pred_json is not None
-    dir_mode = args.gt_dir is not None or args.pred_dir is not None or args.places is not None
+def metrics(counts):
+    gt, matched, recalled = (counts[k] for k in ("gt_length", "matched_length", "recalled_length"))
+    coverage = matched / gt if gt else None
+    conditional = recalled / matched if matched else None
+    strict = recalled / gt if gt else None
+    identity = None
+    if conditional is not None:
+        identity = math.isclose(strict, coverage * conditional, rel_tol=1e-12, abs_tol=1e-15)
+        if not identity:
+            raise ArithmeticError("SER factorization failed")
+    ratios = dict(MBLR=coverage, SER_matched=conditional, SER=strict)
+    if "legacy_recalled_length" in counts:
+        ratios["legacy_ser"] = counts["legacy_recalled_length"] / gt if gt else None
+    return {**{k + "_pct": 100 * v if v is not None else None for k, v in ratios.items()},
+            "identity_verified": identity}
 
-    if single_mode and dir_mode:
-        raise ValueError("Use either --gt-json/--pred-json or --gt-dir/--pred-dir/--places, not both.")
 
-    if single_mode:
-        if not args.gt_json or not args.pred_json:
-            raise ValueError("--gt-json and --pred-json must be used together.")
-        return [(args.gt_json, args.pred_json)]
+def empty_counts(compare_legacy):
+    counts = dict(gt_instances=0, pred_instances=0, excluded_gt=0, excluded_pred=0,
+                  gt_edges=0, gt_length=0.0, matched_length=0.0, recalled_length=0.0)
+    if compare_legacy:
+        counts["legacy_recalled_length"] = 0.0
+    return counts
 
-    if not args.gt_dir or not args.pred_dir or not args.places:
-        raise ValueError("--gt-dir, --pred-dir, and --places are required in directory mode.")
-    return [
-        (
-            os.path.join(args.gt_dir, f"{place}.json"),
-            os.path.join(args.pred_dir, f"{place}.json"),
-        )
-        for place in args.places
-    ]
+
+def evaluate_image(task, *, iou_thresh=0.5, min_shared_len=5.0, tolerance=2.0, compare_legacy=False):
+    tile, image_id, gt_anns, pred_anns = task
+    excluded = []
+    gt = instances(gt_anns, "gt", excluded)
+    pred = instances(pred_anns, "pred", excluded)
+    matches = match_gt_to_pred(gt, pred, iou_thresh)
+    by_index = {p["local_idx"]: p for p in pred}
+    counts = empty_counts(compare_legacy)
+    counts.update(gt_instances=len(gt), pred_instances=len(pred),
+                  excluded_gt=len(gt_anns) - len(gt), excluded_pred=len(pred_anns) - len(pred))
+    edges = []
+    for edge in extract_gt_shared_edges(gt, min_shared_len):
+        length = edge["length"]
+        if length == 0:
+            continue
+        i, j = edge["gt_i"], edge["gt_j"]
+        a = by_index.get(matches.get(i))
+        b = by_index.get(matches.get(j))
+        matched = a is not None and b is not None
+        recalled, pred_length, reason = 0.0, None, "unmatched"
+        gt_line = MultiLineString(list(line_parts(edge["geometry"])))
+        if matched:
+            counts["matched_length"] += length
+            shared = a["boundary"].intersection(b["boundary"])
+            pred_line = MultiLineString(list(line_parts(shared)))
+            pred_length = pred_line.length
+            reason = "no predicted shared edge"
+            if pred_length > 0:
+                target = pred_line.buffer(tolerance) if tolerance else pred_line
+                recalled = min(gt_line.intersection(target).length, length)
+                reason = "misalignment" if recalled < length else None
+        row = dict(gt_id_i=gt[i]["id"], gt_id_j=gt[j]["id"],
+                   pred_id_i=a["id"] if a is not None else None,
+                   pred_id_j=b["id"] if b is not None else None,
+                   gt_length=length, both_matched=matched, pred_shared_length=pred_length,
+                   recalled_length=recalled, failure_reason=reason)
+        if compare_legacy:
+            _, _, legacy = evaluate_legacy_edge(edge, matches, by_index, tolerance)
+            row["legacy_recalled_length"] = legacy
+            counts["legacy_recalled_length"] += legacy
+        counts["gt_edges"] += 1
+        counts["gt_length"] += length
+        counts["recalled_length"] += recalled
+        edges.append(row)
+    return dict(tile=tile, image_id=image_id), counts, edges, excluded
+
+
+def image_tasks(pairs, args):
+    for tile, gt_path, pred_path in pairs:
+        gt = load_json(gt_path)
+        pred = normalize_pred_data(load_json(pred_path))
+        g = group_annotations_by_image(gt, 0.0, args.category_id)
+        p = group_annotations_by_image(pred, args.score_thresh, args.category_id)
+        ids = [im["id"] for im in gt.get("images", [])]
+        if not ids:
+            ids = sorted(set(g) | set(p))
+        if len(set(ids)) != len(ids) or (set(g) | set(p)) - set(ids):
+            raise ValueError(f"{gt_path}: duplicate or unknown image IDs")
+        for image_id in ids:
+            yield tile, image_id, g[image_id], p[image_id]
 
 
 def main():
-    args = parse_args()
-    file_pairs = build_file_pairs(args)
-
-    missing = []
-    existing_pairs = []
-    for gt_path, pred_path in file_pairs:
-        if not os.path.exists(gt_path):
-            print(f"[WARN] GT not found: {gt_path}")
-            missing.append({"gt_path": gt_path, "pred_path": pred_path, "missing": "gt"})
-            continue
-        if not os.path.exists(pred_path):
-            print(f"[WARN] Prediction not found: {pred_path}")
-            missing.append({"gt_path": gt_path, "pred_path": pred_path, "missing": "pred"})
-            continue
-        existing_pairs.append((gt_path, pred_path))
-
-    worker_args = {
-        "score_thresh": args.score_thresh,
-        "category_id": args.category_id,
-        "iou_thresh": args.iou_thresh,
-        "min_shared_len": args.min_shared_len,
-        "tolerance": args.tolerance,
-    }
-    tasks = [(gt_path, pred_path, worker_args) for gt_path, pred_path in existing_pairs]
-
-    if args.workers and args.workers > 0 and len(tasks) > 1:
-        with multiprocessing.Pool(processes=args.workers) as pool:
-            reports = list(pool.imap(evaluate_file_pair, tasks))
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--gt-json", "--gt-file", type=Path)
+    group.add_argument("--gt-dir", type=Path)
+    parser.add_argument("--pred-json", "--dt-file", type=Path)
+    parser.add_argument("--pred-dir", type=Path)
+    parser.add_argument("--places", nargs="+")
+    parser.add_argument("--score-thresh", type=float, default=0.0)
+    parser.add_argument("--category-id", type=int)
+    parser.add_argument("--iou-thresh", type=float, default=0.5)
+    parser.add_argument("--min-shared-len", type=float, default=5.0)
+    parser.add_argument("--tolerance", type=float, default=2.0)
+    parser.add_argument("--compare-legacy", action="store_true")
+    parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--output", required=True, type=Path, help="New or empty report directory.")
+    args = parser.parse_args()
+    if (args.workers < 1 or not 0 <= args.iou_thresh <= 1 or
+            not all(math.isfinite(v) and v >= 0 for v in (args.tolerance, args.min_shared_len))):
+        parser.error("Check worker count, IoU threshold and spatial thresholds")
+    if args.gt_json:
+        if not args.pred_json or args.pred_dir or args.places:
+            parser.error("Pair --gt-json with --pred-json for patch evaluation")
+        pairs = [(None, args.gt_json, args.pred_json)]
     else:
-        reports = [evaluate_file_pair(task) for task in tasks]
+        if not args.pred_dir or args.pred_json:
+            parser.error("Pair --gt-dir with --pred-dir for tile evaluation")
+        places = args.places or sorted(path.stem for path in args.gt_dir.glob("*.json"))
+        if not places or len(places) != len(set(places)):
+            parser.error("Expected a nonempty list of distinct places")
+        pairs = [(t, args.gt_dir / f"{t}.json", args.pred_dir / f"{t}.json") for t in places]
+    for _, gt, pred in pairs:
+        for path in (gt, pred):
+            if not path.is_file():
+                parser.error(f"Missing input: {path}")
+    args.output.mkdir(parents=True, exist_ok=True)
+    if any(args.output.iterdir()):
+        parser.error("Choose an empty output directory")
 
-    for report in reports:
-        print(
-            f"{os.path.basename(report['pred_path'])}: "
-            f"shared_edge_recall={report['shared_edge_recall']:.6f}, "
-            f"shared_edges={report['num_gt_shared_edges']}, "
-            f"recalled_edges={report['num_recalled_shared_edges']}"
-        )
+    measure = partial(evaluate_image, iou_thresh=args.iou_thresh, min_shared_len=args.min_shared_len,
+                      tolerance=args.tolerance, compare_legacy=args.compare_legacy)
+    totals = empty_counts(args.compare_legacy)
+    num_images = 0
+    with ExitStack() as stack:
+        def table(name):
+            return stack.enter_context((args.output / name).open("x", encoding="utf-8"))
 
-    total_shared_len = sum(r["total_shared_edge_length"] for r in reports)
-    recalled_shared_len = sum(r["recalled_shared_edge_length"] for r in reports)
-    shared_edge_recall = recalled_shared_len / total_shared_len if total_shared_len > 0.0 else 0.0
-    macro_recall = float(np.mean([r["shared_edge_recall"] for r in reports])) if reports else 0.0
-
-    summary = {
-        "metric_name": "shared_edge_recall",
-        "description": "Length-weighted recall of GT shared parcel edges recovered by two distinct matched predicted polygons.",
-        "num_files": len(reports),
-        "missing": missing,
-        "num_gt_shared_edges": sum(r["num_gt_shared_edges"] for r in reports),
-        "num_recalled_shared_edges": sum(r["num_recalled_shared_edges"] for r in reports),
-        "total_shared_edge_length": total_shared_len,
-        "recalled_shared_edge_length": recalled_shared_len,
-        "shared_edge_recall": shared_edge_recall,
-        "shared_edge_recall_macro": macro_recall,
-        "score_thresh": args.score_thresh,
-        "category_id": args.category_id,
-        "iou_thresh": args.iou_thresh,
-        "min_shared_len": args.min_shared_len,
-        "tolerance": args.tolerance,
-    }
-
-    print("\n== Global Shared Edge Recall ==")
-    print(f"shared_edge_recall       : {summary['shared_edge_recall']:.6f}")
-    print(f"shared_edge_recall_macro : {summary['shared_edge_recall_macro']:.6f}")
-    print(f"gt_shared_edges          : {summary['num_gt_shared_edges']}")
-    print(f"recalled_shared_edges    : {summary['num_recalled_shared_edges']}")
-    print(f"total_shared_edge_length : {summary['total_shared_edge_length']:.2f}")
-    print(f"files_evaluated          : {summary['num_files']}")
-
-    if args.output:
-        out_dir = os.path.dirname(args.output)
-        if out_dir:
-            os.makedirs(out_dir, exist_ok=True)
-        with open(args.output, "w", encoding="utf-8") as f:
-            json.dump({"summary": summary, "files": reports}, f, indent=2)
-        print(f"Saved report to: {args.output}")
+        images = table("per_image.jsonl")
+        edge_file = table("per_edge.jsonl")
+        excluded_file = table("excluded_instances.jsonl")
+        tasks = image_tasks(pairs, args)
+        pool = stack.enter_context(Pool(args.workers)) if args.workers > 1 else None
+        results = pool.imap(measure, tasks) if pool else map(measure, tasks)
+        for key, counts, edges, excluded in tqdm(results, desc="Evaluating shared edges", unit="image"):
+            num_images += 1
+            for field in totals:
+                totals[field] += counts[field]
+            print(json.dumps({**key, **counts, **metrics(counts)}, allow_nan=False), file=images)
+            for rows, dest in ((edges, edge_file), (excluded, excluded_file)):
+                for row in rows:
+                    print(json.dumps({**key, **row}, allow_nan=False), file=dest)
+    summary = dict(images=num_images, iou_thresh=args.iou_thresh, tolerance=args.tolerance,
+                   min_shared_len=args.min_shared_len, category_id=args.category_id, score_thresh=args.score_thresh,
+                   invalid_policy="exclude entire invalid instance before matching; no repairs",
+                   undefined="null", id_fallback="zero-based index within filtered image annotations",
+                   **totals, **metrics(totals))
+    report = json.dumps(summary, indent=2, allow_nan=False)
+    (args.output / "summary.json").write_text(report + "\n", encoding="utf-8")
+    print(report)
 
 
 if __name__ == "__main__":
